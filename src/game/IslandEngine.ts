@@ -457,7 +457,7 @@ export function createIslandEngine(
     };
     campfires = [...campfires, newFire];
     campfireVis.sync(campfires);
-    hands.triggerAction('build');
+    hands.triggerAction('hammer');
     audio.playStoneClink();
     showToast('Arranged stones in a circle! Press E to add 3 Branches & 2 Dry Leaves.');
     syncHandsEquipped();
@@ -688,7 +688,7 @@ export function createIslandEngine(
       inventory = consumeItem(inventory, eq, 1).inventory;
       campfires = campfires.map((c) => (c.id === nearLit.id ? res.campfire : c));
       campfireVis.sync(campfires);
-      hands.triggerAction('build');
+      hands.triggerAction('putdown');
       showToast(`Placed ${ITEM_CATALOG[eq].name} over the campfire!`);
       syncHandsEquipped();
       pushHud();
@@ -901,7 +901,7 @@ export function createIslandEngine(
               hands.triggerAction('strike_fire');
               audio.playSparkFire();
             } else {
-              hands.triggerAction('build');
+              hands.triggerAction('place_firewood');
               audio.playStoneClink();
             }
             saveProgress(true);
@@ -931,7 +931,7 @@ export function createIslandEngine(
             inventory = consumeItem(inventory, eq, 1).inventory;
             campfires = campfires.map((c) => (c.id === cf.id ? res.campfire : c));
             campfireVis.sync(campfires);
-            hands.triggerAction('build');
+            hands.triggerAction('putdown');
             showToast(`Cooking ${ITEM_CATALOG[eq].name} over the flames.`);
             syncHandsEquipped();
             pushHud();
@@ -996,7 +996,7 @@ export function createIslandEngine(
       consider(hi.worldPos, maxDist, { key: 'E', label, sublabel, targetType: hi.type }, () => {
         if (hi.id === 'house_door') {
           houseState.doorOpen = !houseState.doorOpen;
-          hands.triggerAction('pickup');
+          hands.triggerAction('open_door');
           audio.playDoorToggle();
           dog.notifySound(playerPos);
           saveProgress(true);
@@ -1328,6 +1328,13 @@ export function createIslandEngine(
       radioOpen,
       radio: radio.getSnapshot(),
       playerHeadingDeg: Math.round(heading),
+      playerX: playerPos.x,
+      playerZ: playerPos.z,
+      dogX: dog.state.x,
+      dogZ: dog.state.z,
+      scooterX: scooter.state.x,
+      scooterZ: scooter.state.z,
+      mapCampfires: campfires.map((c) => ({ x: c.x, z: c.z, lit: c.stage === 'lit' })),
       hasSavedGame: checkHasSavedGame(),
       gamepadConnected: padStatus.connected,
       gamepadName: padStatus.name,
@@ -1948,8 +1955,24 @@ export function createIslandEngine(
         cameraPos: camera.position,
         onThunder: () => audio.playThunder(),
       });
-      world.updateWind(simTime, atm.windStrength, dt);
-      house.updateState(houseState, dt, isNight, radio.getSnapshot().isPlaying);
+      world.updateWind(
+        simTime,
+        atm.windStrength,
+        dt,
+        camera.position,
+        atmosphere.sunLight.position,
+        atmosphere.sunLight.color,
+      );
+      const isRainingNow = weather === 'rain' || weather === 'thunderstorm';
+      const daylightFactor = Math.max(0, Math.min(1, Math.sin(((timeOfDay - 5.5) / 13.5) * Math.PI)));
+      house.updateState(
+        houseState,
+        dt,
+        isNight,
+        radio.getSnapshot().isPlaying,
+        isRainingNow,
+        daylightFactor,
+      );
       campfireVis.update(simTime, dt, isNight);
       if (phase === 'title') {
         dog.update({

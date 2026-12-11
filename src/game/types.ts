@@ -197,6 +197,13 @@ export interface HudSnapshot {
   scooterCharging: boolean;
   scooterAtDock: boolean;
   playerHeadingDeg: number;
+  playerX: number;
+  playerZ: number;
+  dogX: number;
+  dogZ: number;
+  scooterX: number;
+  scooterZ: number;
+  mapCampfires: { x: number; z: number; lit: boolean }[];
   hasSavedGame: boolean;
 }
 

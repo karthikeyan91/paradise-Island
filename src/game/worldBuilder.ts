@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   FRESHWATER_SPOTS,
-  HOUSE_CENTER,
   groundHeightAt,
   isInsideHouseFootprint,
   terrainSlopeAt,
@@ -9,6 +8,7 @@ import {
 } from './terrainMath';
 import type { TextureBundle } from './textures';
 import type { ItemId } from './types';
+import { buildVegetationSystem } from './vegetation/vegetationSystem';
 
 export interface WorldPickup {
   id: string;
@@ -40,7 +40,14 @@ export interface IslandWorld {
   pickups: WorldPickup[];
   choppables: ChoppableLog[];
   obstacles: TreeObstacle[];
-  updateWind: (time: number, windStrength: number, dt: number) => void;
+  updateWind: (
+    time: number,
+    windStrength: number,
+    dt: number,
+    cameraPos?: THREE.Vector3,
+    sunPos?: THREE.Vector3,
+    sunColor?: THREE.Color,
+  ) => void;
   dispose: () => void;
 }
 
@@ -174,27 +181,14 @@ export function buildIslandWorld(
     scene.add(fwMesh);
   }
 
-  // --- 3. Composite Procedural Palm & Coconut Trees (Curved Trunks + Layered Fronds + Coconuts) ---
-  const palmBarkMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xd8cfc2,
-      map: textures.barkAlbedo,
-      bumpMap: textures.barkBump,
-      bumpScale: 0.07,
-      roughness: 0.9,
-      metalness: 0.02,
-      envMapIntensity: 0.3,
-    }),
-  );
-  const frondMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x2d6229,
-      roughness: 0.68,
-      metalness: 0.02,
-      envMapIntensity: 0.3,
-      side: THREE.DoubleSide,
-    }),
-  );
+  // --- 3, 4 & 5. Structured 3D Tropical Vegetation System (Instanced + LOD + Wind + SSS) ---
+  // Replaces flat cutout canopies with ringed coconut palms (individual pinnate leaflets),
+  // multi-branch broadleaf tropical trees (exposed limbs + veined 3D leaves), sword ferns,
+  // woody shrubs, broadleaf Alocasia plants, beach dune vegetation, 3D flowers, and 3D grass blades.
+  const vegetation = track(buildVegetationSystem(scene));
+  const obstacles: TreeObstacle[] = [...vegetation.obstacles];
+
+  // Shared pickup geometry/material for fallen coconuts on the beach
   const coconutMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x5c3d1e,
@@ -203,324 +197,9 @@ export function buildIslandWorld(
       envMapIntensity: 0.25,
     }),
   );
-
-  // Build one sculpted arched palm frond geometry reused across crowns
-  const buildFrondGeometry = () => {
-    const segsLen = 8;
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const indices: number[] = [];
-    for (let i = 0; i <= segsLen; i++) {
-      const t = i / segsLen;
-      const z = t * 3.3;
-      const y = Math.sin(t * Math.PI * 0.72) * 0.68 - t * t * 0.92;
-      const halfW = Math.sin(t * Math.PI) * 0.56 + 0.04;
-      positions.push(-halfW, y - 0.09, z);
-      positions.push(0, y + 0.04, z);
-      positions.push(halfW, y - 0.09, z);
-      normals.push(-0.2, 0.95, 0, 0, 1, 0, 0.2, 0.95, 0);
-      if (i < segsLen) {
-        const row = i * 3;
-        const next = (i + 1) * 3;
-        indices.push(row, next, row + 1, row + 1, next, next + 1);
-        indices.push(row + 1, next + 1, row + 2, row + 2, next + 1, next + 2);
-      }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    g.setIndex(indices);
-    g.computeVertexNormals();
-    return track(g);
-  };
-  const frondGeo = buildFrondGeometry();
   const cocoGeo = track(new THREE.SphereGeometry(0.17, 8, 7));
-
-  const swayingCrowns: { group: THREE.Group; phase: number; baseRotX: number; baseRotZ: number }[] =
-    [];
-  const obstacles: TreeObstacle[] = [];
-
-  const createPalmTree = (x: number, z: number, height: number, lean: number, yaw: number) => {
-    const y = groundHeightAt(x, z);
-    const palmGroup = new THREE.Group();
-    palmGroup.position.set(x, y - 0.15, z);
-    palmGroup.rotation.y = yaw;
-
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(lean * 0.32, height * 0.35, 0),
-      new THREE.Vector3(lean * 0.78, height * 0.72, 0),
-      new THREE.Vector3(lean, height, 0),
-    ]);
-    const trunkGeo = track(new THREE.TubeGeometry(curve, 9, 0.22, 7, false));
-    const tPos = trunkGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < tPos.count; i++) {
-      const py = tPos.getY(i);
-      const frac = Math.max(0, Math.min(1, py / height));
-      const cPt = curve.getPoint(frac);
-      const scale = 1.25 - frac * 0.62;
-      tPos.setX(i, cPt.x + (tPos.getX(i) - cPt.x) * scale);
-      tPos.setZ(i, cPt.z + (tPos.getZ(i) - cPt.z) * scale);
-    }
-    trunkGeo.computeVertexNormals();
-    const trunkMesh = new THREE.Mesh(trunkGeo, palmBarkMat);
-    trunkMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-    palmGroup.add(trunkMesh);
-
-    const crown = new THREE.Group();
-    crown.position.set(lean, height, 0);
-    const frondCount = 11;
-    for (let f = 0; f < frondCount; f++) {
-      const ang = (f / frondCount) * Math.PI * 2 + (rand() - 0.5) * 0.22;
-      const pitch = f % 2 === 0 ? -0.16 : 0.22;
-      const fm = new THREE.Mesh(frondGeo, frondMat);
-      fm.rotation.y = ang;
-      fm.rotation.x = pitch;
-      const s = 0.85 + rand() * 0.35;
-      fm.scale.set(s, s, s);
-      fm.castShadow = true;
-      crown.add(fm);
-    }
-
-    for (let k = 0; k < 4; k++) {
-      const ca = (k / 4) * Math.PI * 2 + 0.4;
-      const coco = new THREE.Mesh(cocoGeo, coconutMat);
-      coco.position.set(Math.cos(ca) * 0.24, -0.25 - (k % 2) * 0.1, Math.sin(ca) * 0.24);
-      coco.scale.set(0.95, 1.15, 0.95);
-      crown.add(coco);
-    }
-
-    palmGroup.add(crown);
-    scene.add(palmGroup);
-    swayingCrowns.push({
-      group: crown,
-      phase: rand() * Math.PI * 2,
-      baseRotX: 0,
-      baseRotZ: 0,
-    });
-    obstacles.push({ x, z, radius: 0.42 });
-  };
-
-  // Keep a wide, sunlit coastal clearing around the wooden house so the dense forest stands farther back
-  const distFromHome = (x: number, z: number) =>
-    Math.hypot(x - HOUSE_CENTER.x, z - HOUSE_CENTER.z);
-
-  // Curated hero palm placements set well back from the house along the outer beach flanks
-  const heroPalms: [number, number, number, number, number][] = [
-    [-20.5, 25.0, 8.6, 1.8, 0.9],
-    [21.0, 24.5, 8.2, 1.7, 3.6],
-    [-26.0, 14.5, 9.2, 1.6, 0.4],
-    [27.5, 13.0, 8.4, 1.5, 2.7],
-    [-17.5, 33.0, 7.6, 1.9, 1.3],
-    [18.5, 32.0, 7.9, 1.7, 4.4],
-    [-31.0, 22.0, 8.8, 1.6, 1.1],
-    [31.5, 19.5, 8.5, 1.5, 5.0],
-  ];
-  for (const [px, pz, ph, pl, py] of heroPalms) {
-    createPalmTree(px, pz, ph, pl, py);
-  }
-
-  let placedPalms = 0;
-  for (let attempt = 0; attempt < 460 && placedPalms < 68; attempt++) {
-    const a = rand() * Math.PI * 2;
-    const r = 18 + rand() * 44;
-    const x = Math.cos(a) * r;
-    const z = Math.sin(a) * r;
-    const y = groundHeightAt(x, z);
-    if (y < 1.2 || y > 18.0) continue;
-    if (distFromHome(x, z) < 19.5) continue;
-    if (isInsideHouseFootprint(x, z, 8.0)) continue;
-    if (trailFactorAt(x, z) > 0.35) continue;
-    if (Math.abs(x) < 12 && z > 14 && z < 38) continue;
-    if (obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < 3.6)) continue;
-    createPalmTree(x, z, 6.4 + rand() * 4.2, 0.8 + rand() * 1.5, rand() * Math.PI * 2);
-    placedPalms++;
-  }
-
-  // --- 4. Dense Multi-Tier Tropical Rainforest (Mountain & Distant Flanks, Far From Home!) ---
-  const buildLeafClusterGeometry = (blades: number, radius: number, height: number) => {
-    const positions: number[] = [];
-    const indices: number[] = [];
-    let vOffset = 0;
-    for (let i = 0; i < blades; i++) {
-      const ang = (i / blades) * Math.PI * 2 + (i % 2) * 0.28;
-      const tilt = 0.22 + (i % 3) * 0.25;
-      const cosA = Math.cos(ang);
-      const sinA = Math.sin(ang);
-      const len = radius * (0.8 + (i % 3) * 0.16);
-      const w = radius * 0.42;
-      const hMid = height * (0.48 + (i % 2) * 0.26);
-      const hTip = height * 0.14 - tilt * 0.32;
-
-      // 4-vertex diamond leaf blade radiating from cluster core
-      const p0 = [0, 0.08, 0];
-      const p1 = [cosA * len * 0.48 - sinA * w, hMid, sinA * len * 0.48 + cosA * w];
-      const p2 = [cosA * len, hTip, sinA * len];
-      const p3 = [cosA * len * 0.48 + sinA * w, hMid, sinA * len * 0.48 - cosA * w];
-      positions.push(...p0, ...p1, ...p2, ...p3);
-      indices.push(vOffset, vOffset + 1, vOffset + 2, vOffset, vOffset + 2, vOffset + 3);
-      vOffset += 4;
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    g.setIndex(indices);
-    g.computeVertexNormals();
-    return track(g);
-  };
-
-  const mtnTreePositions: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
-  for (let attempt = 0; attempt < 7200 && mtnTreePositions.length < 680; attempt++) {
-    const x = (rand() - 0.5) * 124;
-    const z = -114 + rand() * 122;
-    const y = groundHeightAt(x, z);
-    const slope = terrainSlopeAt(x, z);
-    if (y < 2.6 || y > 33.0 || slope > 2.4) continue;
-    // Keep dense forest far from the wooden house, wide open backyard meadow gap, and front beach
-    if (distFromHome(x, z) < 28.0) continue;
-    if (z > -28.0 && Math.abs(x) < 26.0) continue;
-    if (trailFactorAt(x, z) > 0.34) continue;
-    if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius + 1.8)) continue;
-    if (mtnTreePositions.some((t) => Math.hypot(t.x - x, t.z - z) < 1.65)) continue;
-    mtnTreePositions.push({ x, y, z, scale: 0.95 + rand() * 0.95, rot: rand() * Math.PI * 2 });
-    if (y < 14) obstacles.push({ x, z, radius: 0.46 });
-  }
-
-  const mtnTrunkGeo = track(new THREE.CylinderGeometry(0.18, 0.36, 4.0, 7));
-  mtnTrunkGeo.translate(0, 2.0, 0);
-  const mtnTrunkMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x453222,
-      bumpMap: textures.barkBump,
-      bumpScale: 0.05,
-      roughness: 0.92,
-      envMapIntensity: 0.24,
-    }),
-  );
-  // 3 lush overlapping canopy tiers for thick, continuous rainforest cover
-  const mtnCanopyGeo1 = buildLeafClusterGeometry(11, 3.25, 1.6);
-  const mtnCanopyGeo2 = buildLeafClusterGeometry(9, 2.65, 1.5);
-  const mtnCanopyGeo3 = buildLeafClusterGeometry(8, 2.05, 1.4);
-  const mtnCanopyMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.84,
-      metalness: 0.01,
-      envMapIntensity: 0.22,
-      side: THREE.DoubleSide,
-    }),
-  );
-
-  const trunkInst = new THREE.InstancedMesh(mtnTrunkGeo, mtnTrunkMat, mtnTreePositions.length);
-  const canopyInst1 = new THREE.InstancedMesh(mtnCanopyGeo1, mtnCanopyMat, mtnTreePositions.length);
-  const canopyInst2 = new THREE.InstancedMesh(mtnCanopyGeo2, mtnCanopyMat, mtnTreePositions.length);
-  const canopyInst3 = new THREE.InstancedMesh(mtnCanopyGeo3, mtnCanopyMat, mtnTreePositions.length);
-  trunkInst.castShadow = true;
-  canopyInst1.castShadow = true;
-  canopyInst1.receiveShadow = true;
-  canopyInst2.receiveShadow = true;
-
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
-  mtnTreePositions.forEach((t, idx) => {
-    dummy.position.set(t.x, t.y - 0.55, t.z);
-    dummy.rotation.set(0, t.rot, 0);
-    dummy.scale.set(t.scale, t.scale, t.scale);
-    dummy.updateMatrix();
-    trunkInst.setMatrixAt(idx, dummy.matrix);
-
-    dummy.position.set(t.x, t.y + 2.55 * t.scale, t.z);
-    dummy.rotation.set(0, t.rot, 0);
-    dummy.scale.set(t.scale, t.scale, t.scale);
-    dummy.updateMatrix();
-    canopyInst1.setMatrixAt(idx, dummy.matrix);
-
-    dummy.position.set(t.x, t.y + 3.55 * t.scale, t.z);
-    dummy.rotation.set(0, t.rot + 0.55, 0);
-    dummy.scale.set(t.scale * 0.92, t.scale * 0.96, t.scale * 0.92);
-    dummy.updateMatrix();
-    canopyInst2.setMatrixAt(idx, dummy.matrix);
-
-    dummy.position.set(t.x, t.y + 4.4 * t.scale, t.z);
-    dummy.rotation.set(0, t.rot + 1.15, 0);
-    dummy.scale.set(t.scale * 0.78, t.scale * 0.9, t.scale * 0.78);
-    dummy.updateMatrix();
-    canopyInst3.setMatrixAt(idx, dummy.matrix);
-
-    // Rich layered rainforest greens (deep shaded understory to sunlit emerald crown)
-    const hue = 0.29 + (rand() - 0.5) * 0.06;
-    const sat = 0.48 + rand() * 0.16;
-    tint.setHSL(hue, sat, 0.2 + rand() * 0.08, THREE.SRGBColorSpace);
-    canopyInst1.setColorAt(idx, tint);
-    tint.setHSL(hue + 0.01, sat, 0.26 + rand() * 0.08, THREE.SRGBColorSpace);
-    canopyInst2.setColorAt(idx, tint);
-    tint.setHSL(hue + 0.015, sat + 0.04, 0.31 + rand() * 0.08, THREE.SRGBColorSpace);
-    canopyInst3.setColorAt(idx, tint);
-  });
-  trunkInst.computeBoundingSphere();
-  canopyInst1.computeBoundingSphere();
-  canopyInst2.computeBoundingSphere();
-  canopyInst3.computeBoundingSphere();
-  scene.add(trunkInst, canopyInst1, canopyInst2, canopyInst3);
-
-  // --- 5. Dense Tropical Ferns, Forest Undergrowth & Hibiscus/Plumeria Flowers (Instanced) ---
-  const bushPositions: { x: number; y: number; z: number; s: number; rot: number }[] = [];
-  for (let attempt = 0; attempt < 2800 && bushPositions.length < 480; attempt++) {
-    const x = (rand() - 0.5) * 120;
-    const z = -110 + rand() * 140;
-    const y = groundHeightAt(x, z);
-    if (y < 2.2 || y > 31.0) continue;
-    if (distFromHome(x, z) < 26.0) continue;
-    if (z > -24.0 && Math.abs(x) < 24.0) continue;
-    if (trailFactorAt(x, z) > 0.35) continue;
-    if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius - 0.2)) continue;
-    bushPositions.push({ x, y, z, s: 0.82 + rand() * 0.88, rot: rand() * Math.PI * 2 });
-  }
-  const bushGeo = buildLeafClusterGeometry(10, 1.45, 0.85);
-  const bushMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.84,
-      envMapIntensity: 0.22,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushPositions.length);
-  bushInst.receiveShadow = true;
-
-  const flowerGeo = track(new THREE.OctahedronGeometry(0.12, 0));
-  const flowerMat = track(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.52, envMapIntensity: 0.3 }));
-  const flowerCount = 220;
-  const flowerInst = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerCount);
-  const flowerPalette = [0xd94652, 0xe8a832, 0xf5ead2, 0xd4568d];
-
-  bushPositions.forEach((b, i) => {
-    dummy.position.set(b.x, b.y - 0.05, b.z);
-    dummy.rotation.set(0, b.rot, 0);
-    dummy.scale.set(b.s, b.s, b.s);
-    dummy.updateMatrix();
-    bushInst.setMatrixAt(i, dummy.matrix);
-    tint.setHSL(0.30 + (rand() - 0.5) * 0.06, 0.48, 0.24 + rand() * 0.1, THREE.SRGBColorSpace);
-    bushInst.setColorAt(i, tint);
-  });
-  for (let i = 0; i < flowerCount; i++) {
-    const b = bushPositions[i % bushPositions.length];
-    const ang = rand() * Math.PI * 2;
-    const rad = 0.25 + rand() * 0.72;
-    const fx = b.x + Math.cos(ang) * rad;
-    const fz = b.z + Math.sin(ang) * rad;
-    const fy = groundHeightAt(fx, fz);
-    dummy.position.set(fx, fy + 0.28 + rand() * 0.26, fz);
-    dummy.rotation.set(rand(), rand(), rand());
-    dummy.scale.set(1, 0.5, 1);
-    dummy.updateMatrix();
-    flowerInst.setMatrixAt(i, dummy.matrix);
-    tint.setHex(flowerPalette[i % flowerPalette.length]);
-    flowerInst.setColorAt(i, tint);
-  }
-  bushInst.computeBoundingSphere();
-  flowerInst.computeBoundingSphere();
-  scene.add(bushInst, flowerInst);
 
   // --- 6. Sculpted Dark Volcanic Basalt Boulders (Instanced) ---
   const rockGeo = track(new THREE.DodecahedronGeometry(1.0, 1));
@@ -737,17 +416,19 @@ export function buildIslandWorld(
     spawnPickup(poolTypes[i % poolTypes.length], x, z, 100 + i);
   }
 
-  // Wind animation updater
-  const updateWind = (time: number, windStrength: number, dt: number) => {
+  // Wind, LOD, subsurface lighting & respawn updater
+  const updateWind: IslandWorld['updateWind'] = (
+    time,
+    windStrength,
+    dt,
+    cameraPos,
+    sunPos,
+    sunColor,
+  ) => {
     for (const fMat of freshwaterMats) {
       fMat.uniforms.uTime.value = time;
     }
-    const swayAmp = 0.045 + windStrength * 0.11;
-    const swaySpeed = 1.4 + windStrength * 1.5;
-    for (const c of swayingCrowns) {
-      c.group.rotation.z = c.baseRotZ + Math.sin(time * swaySpeed + c.phase) * swayAmp;
-      c.group.rotation.x = c.baseRotX + Math.cos(time * swaySpeed * 0.8 + c.phase) * swayAmp * 0.7;
-    }
+    vegetation.update({ time, windStrength, cameraPos, sunPos, sunColor });
 
     // Gentle respawn timers for collected world items
     for (const p of pickups) {

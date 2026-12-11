@@ -27,6 +27,7 @@ import { CRAFT_RECIPES, ITEM_CATALOG, canCraftRecipe, getItemCount, isEdibleFood
 import type { IslandEngineApi } from '../game/IslandEngine';
 import type { HudSnapshot, WeatherType } from '../game/types';
 import { IslandLogoEmblem, ItemSvgIcon } from './ItemIcons';
+import { IslandMinimap } from './IslandMinimap';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -228,8 +229,9 @@ export function GameHud({ hud, api }: GameHudProps) {
         )}
       </div>
 
-      {/* Top-Right Compact Square Utility Icon Buttons */}
-      <div className="fixed top-4 right-4 flex items-center gap-2 pointer-events-auto">
+      {/* Top-Right Compact Square Utility Icon Buttons + Live Island Minimap */}
+      <div className="fixed top-4 right-4 flex flex-col items-end gap-2.5 pointer-events-none">
+        <div className="flex items-center gap-2 pointer-events-auto">
         <button
           type="button"
           tabIndex={-1}
@@ -316,6 +318,10 @@ export function GameHud({ hud, api }: GameHudProps) {
         >
           <Pause className="w-4 h-4" />
         </button>
+        </div>
+
+        {/* Live Island Map with Player Location */}
+        <IslandMinimap hud={hud} />
       </div>
 
       {/* Center Reticle & Contextual World Interaction Prompt */}

@@ -1,7 +1,30 @@
 import * as THREE from 'three';
-import { HOUSE_CENTER, HOUSE_FLOOR_Y, HOUSE_HALF_D, HOUSE_HALF_W } from './terrainMath';
+import {
+  HOUSE_CENTER,
+  HOUSE_FLOOR_Y,
+  HOUSE_HALF_D,
+  HOUSE_HALF_W,
+  groundHeightAt,
+} from './terrainMath';
 import type { TextureBundle } from './textures';
 import type { HouseStateData } from './types';
+import {
+  HOUSE_ARCH,
+  computeFoundationPiers,
+  generateThatchRoofBundles,
+  generateWallClapboardSpans,
+  getHouseWallOpenings,
+  type PlankSpan,
+} from './house/houseArchitecture';
+import {
+  addTrackedBox,
+  buildFrontDoor,
+  buildHouseInteriorAndPatioProps,
+  buildShutteredWindow,
+  createThatchBundleGeometry,
+  type HouseMaterialPalette,
+} from './house/houseDetails';
+import { createHouseTextureLibrary } from './house/houseTextures';
 
 export interface WallCollider {
   minX: number;
@@ -27,10 +50,26 @@ export interface HouseRig {
   chairLookDir: THREE.Vector3;
   porchSleepPos: THREE.Vector3;
   radioWorldPos: THREE.Vector3;
-  updateState: (state: HouseStateData, dt: number, isNight: boolean, radioPlaying?: boolean) => void;
+  updateState: (
+    state: HouseStateData,
+    dt: number,
+    isNight: boolean,
+    radioPlaying?: boolean,
+    isRaining?: boolean,
+    daylightFactor?: number,
+  ) => void;
   dispose: () => void;
 }
 
+/**
+ * Builds the upgraded handcrafted tropical wooden island home at HOUSE_CENTER:
+ * - Terrain-grounded coral-stone masonry piers, heavy teak pilings, under-deck bracing, and contact shadow
+ * - Individual 3D instanced interior acacia floor planks & weathered exterior porch deck planks
+ * - True 0.24m thick framed timber walls with exterior lapped cedar clapboard planks, interior tongue-and-groove boards, corner posts, studs, and diagonal knee braces
+ * - Multi-course overlapping sculpted 3D palm-leaf thatch roof over exposed cathedral rafters, king-post trusses, purlins, bamboo battens, and lashed bamboo ridge cap
+ * - Handcrafted multi-panel hinged door (iron strap hinges, brass levers, mullioned upper glass) & 5 deeply recessed shuttered windows
+ * - Cozy, believable tropical interior & front patio Tamil radio
+ */
 export function buildCosyWoodenHouse(
   scene: THREE.Scene,
   textures: TextureBundle,
@@ -46,122 +85,249 @@ export function buildCosyWoodenHouse(
     return item;
   };
 
-  // Materials with varied roughness & warmth
-  const wallWoodMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.woodAlbedo,
-      bumpMap: textures.woodBump,
-      bumpScale: 0.068,
-      roughness: 0.87,
-      metalness: 0.02,
-      envMapIntensity: 0.24,
-    }),
-  );
-  const darkTimberMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x6b4a2e,
-      map: textures.woodAlbedo,
-      bumpMap: textures.woodBump,
-      bumpScale: 0.064,
-      roughness: 0.9,
-      metalness: 0.02,
-      envMapIntensity: 0.22,
-    }),
-  );
-  const warmFloorMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xdcc2a2,
-      map: textures.woodAlbedo,
-      bumpMap: textures.woodBump,
-      bumpScale: 0.056,
-      roughness: 0.78,
-      metalness: 0.03,
-      envMapIntensity: 0.26,
-    }),
-  );
-  const roofMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.roofAlbedo,
-      bumpMap: textures.roofBump,
-      bumpScale: 0.05,
-      roughness: 0.9,
-      metalness: 0.02,
-    }),
-  );
-  const glassMat = track(
-    new THREE.MeshPhysicalMaterial({
-      color: 0xd9f1f7,
-      roughness: 0.08,
-      metalness: 0.05,
-      transparent: true,
-      opacity: isSoftwareGl ? 0.28 : 0.24,
-      depthWrite: false,
-      clearcoat: 0.9,
-    }),
-  );
-  const ironMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x2f3438,
-      roughness: 0.35,
-      metalness: 0.85,
-    }),
-  );
-  const brassMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xc59a45,
-      roughness: 0.28,
-      metalness: 0.82,
-    }),
-  );
-  const stoneMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x7e8385,
-      bumpMap: textures.rockBump,
-      bumpScale: 0.03,
-      roughness: 0.88,
-      metalness: 0.04,
-    }),
-  );
-  const quiltMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.quiltAlbedo,
-      roughness: 0.88,
-      metalness: 0.0,
-    }),
-  );
-  const linenMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xf2eadc,
-      roughness: 0.86,
-      metalness: 0.0,
-    }),
-  );
-  const clayMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xa65f41,
-      roughness: 0.72,
-      metalness: 0.05,
-    }),
-  );
-  const lanternGlassMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffdf9e,
-      emissive: 0xffaa44,
-      emissiveIntensity: 1.4,
-      roughness: 0.25,
-    }),
-  );
-  const porchLanternGlassMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffe4a8,
-      emissive: 0xffa83c,
-      emissiveIntensity: 1.3,
-      roughness: 0.25,
-    }),
-  );
+  // Dedicated high-resolution procedural PBR wood, thatch, stone & woven textures
+  const houseTex = createHouseTextureLibrary(isSoftwareGl ? 2 : 6);
+  disposables.push(houseTex);
+
+  // Calibrated PBR Material Palette (matte natural wood/thatch/stone; zero plastic sheen)
+  const mats: HouseMaterialPalette = {
+    cedarWall: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: houseTex.cedarSiding.albedo,
+        normalMap: houseTex.cedarSiding.normal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: houseTex.cedarSiding.roughness,
+        roughness: 0.92,
+        metalness: 0.02,
+        envMapIntensity: 0.22,
+      }),
+    ),
+    cedarInterior: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xe8d0b3,
+        map: houseTex.cedarSiding.albedo,
+        normalMap: houseTex.cedarSiding.normal,
+        normalScale: new THREE.Vector2(0.6, 0.6),
+        roughnessMap: houseTex.cedarSiding.roughness,
+        roughness: 0.86,
+        metalness: 0.02,
+        envMapIntensity: 0.24,
+      }),
+    ),
+    teakTimber: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: houseTex.teakTimber.albedo,
+        normalMap: houseTex.teakTimber.normal,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        roughnessMap: houseTex.teakTimber.roughness,
+        roughness: 0.9,
+        metalness: 0.02,
+        envMapIntensity: 0.22,
+      }),
+    ),
+    shutterWood: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xb88b5e,
+        map: houseTex.teakTimber.albedo,
+        normalMap: houseTex.teakTimber.normal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.84,
+        metalness: 0.02,
+        envMapIntensity: 0.25,
+      }),
+    ),
+    floorWood: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: houseTex.floorPlanks.albedo,
+        normalMap: houseTex.floorPlanks.normal,
+        normalScale: new THREE.Vector2(0.72, 0.72),
+        roughnessMap: houseTex.floorPlanks.roughness,
+        roughness: 0.78,
+        metalness: 0.03,
+        envMapIntensity: 0.28,
+      }),
+    ),
+    porchDeckWood: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xdcc4a8,
+        map: houseTex.cedarSiding.albedo,
+        normalMap: houseTex.cedarSiding.normal,
+        normalScale: new THREE.Vector2(0.9, 0.9),
+        roughnessMap: houseTex.cedarSiding.roughness,
+        roughness: 0.93,
+        metalness: 0.02,
+        envMapIntensity: 0.2,
+      }),
+    ),
+    thatch: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: houseTex.palmThatch.albedo,
+        normalMap: houseTex.palmThatch.normal,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: houseTex.palmThatch.roughness,
+        roughness: 0.97,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+      }),
+    ),
+    thatchUnder: track(
+      new THREE.MeshStandardMaterial({
+        color: 0x6e5534,
+        map: houseTex.palmThatch.albedo,
+        normalMap: houseTex.palmThatch.normal,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.14,
+      }),
+    ),
+    bamboo: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xc2a062,
+        normalMap: houseTex.teakTimber.normal,
+        normalScale: new THREE.Vector2(0.4, 0.4),
+        roughness: 0.72,
+        metalness: 0.02,
+        envMapIntensity: 0.28,
+      }),
+    ),
+    rattanTie: track(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2a19,
+        roughness: 0.94,
+        metalness: 0.0,
+      }),
+    ),
+    coralStone: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: houseTex.coralStone.albedo,
+        normalMap: houseTex.coralStone.normal,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        roughnessMap: houseTex.coralStone.roughness,
+        roughness: 0.94,
+        metalness: 0.02,
+        envMapIntensity: 0.18,
+      }),
+    ),
+    glass: track(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xdaf0f7,
+        roughness: 0.07,
+        metalness: 0.04,
+        transparent: true,
+        opacity: isSoftwareGl ? 0.28 : 0.22,
+        depthWrite: false,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.08,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    iron: track(
+      new THREE.MeshStandardMaterial({
+        color: 0x2b2f33,
+        roughness: 0.48,
+        metalness: 0.82,
+        envMapIntensity: 0.65,
+      }),
+    ),
+    brass: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xc79a44,
+        roughness: 0.32,
+        metalness: 0.84,
+        envMapIntensity: 0.8,
+      }),
+    ),
+    quilt: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.quiltAlbedo,
+        roughness: 0.9,
+        metalness: 0.0,
+      }),
+    ),
+    linen: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf1e8d9,
+        roughness: 0.88,
+        metalness: 0.0,
+      }),
+    ),
+    wovenMat: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: houseTex.wovenMat,
+        roughness: 0.92,
+        metalness: 0.0,
+      }),
+    ),
+    clay: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xa45d3f,
+        roughness: 0.78,
+        metalness: 0.04,
+      }),
+    ),
+    interiorLampGlass: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffe4aa,
+        emissive: 0xffa73d,
+        emissiveIntensity: 1.4,
+        roughness: 0.24,
+      }),
+    ),
+    porchLampGlass: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffe5ae,
+        emissive: 0xffa438,
+        emissiveIntensity: 1.35,
+        roughness: 0.24,
+      }),
+    ),
+    radioCabinet: track(
+      new THREE.MeshStandardMaterial({
+        color: 0x62391f,
+        map: houseTex.teakTimber.albedo,
+        normalMap: houseTex.teakTimber.normal,
+        roughness: 0.56,
+        metalness: 0.04,
+        envMapIntensity: 0.32,
+      }),
+    ),
+    radioGrille: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xdccaa6,
+        roughness: 0.92,
+        envMapIntensity: 0.2,
+      }),
+    ),
+    radioDialGlow: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf4d28b,
+        emissive: new THREE.Color(0xffaa38),
+        emissiveIntensity: 0.12,
+        roughness: 0.3,
+      }),
+    ),
+    radioChrome: track(
+      new THREE.MeshStandardMaterial({
+        color: 0xc2cbd1,
+        roughness: 0.24,
+        metalness: 0.88,
+      }),
+    ),
+  };
+
+  const W = HOUSE_ARCH.width; // 8.4m
+  const D = HOUSE_ARCH.depth; // 6.8m
+  const wallH = HOUSE_ARCH.wallH; // 3.28m
+  const wallT = HOUSE_ARCH.wallThickness; // 0.24m
+  const porchDepth = HOUSE_ARCH.porchDepth; // 2.4m
 
   const addBox = (
     w: number,
@@ -173,421 +339,702 @@ export function buildCosyWoodenHouse(
     mat: THREE.Material,
     parent: THREE.Object3D = group,
     castShadow = true,
-  ) => {
-    const mesh = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), mat);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
-    parent.add(mesh);
-    return mesh;
-  };
+  ) => addTrackedBox(track, w, h, d, x, y, z, mat, parent, castShadow, true);
 
-  const W = HOUSE_HALF_W * 2; // 8.4m
-  const D = HOUSE_HALF_D * 2; // 6.8m
-  const wallH = 3.25;
-  const porchDepth = 2.4;
+  // Reusable helpers for InstancedMesh matrix construction
+  const dummy = new THREE.Object3D();
+  const tmpColor = new THREE.Color();
 
-  // --- 1. Foundation Pilings & Elevated Deck (Interior Floor + Front Porch) ---
-  // Interior plank floor (y = 0 at top surface)
-  addBox(W + 0.2, 0.22, D + 0.2, 0, -0.11, 0, warmFloorMat);
-  // Front porch deck (+Z facing the ocean!)
-  addBox(W + 0.2, 0.2, porchDepth, 0, -0.12, HOUSE_HALF_D + porchDepth / 2, wallWoodMat);
+  // ============================================================================
+  // 1. GROUND CONTACT, CORAL-STONE PIERS, STILTS, RIM JOISTS & UNDER-DECK BRACING
+  // ============================================================================
+  // Soft ground contact shadow hugging terrain beneath the cabin footprint
+  const baseTerrainY = groundHeightAt(HOUSE_CENTER.x, HOUSE_CENTER.z + 1.0) - HOUSE_FLOOR_Y;
+  const shadowMat = track(
+    new THREE.MeshBasicMaterial({
+      map: houseTex.foundationShadow,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  const contactShadowPlane = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(W + 3.4, D + porchDepth + 3.6)),
+    shadowMat,
+  );
+  contactShadowPlane.rotation.x = -Math.PI / 2;
+  contactShadowPlane.position.set(0, baseTerrainY + 0.04, porchDepth * 0.5);
+  contactShadowPlane.renderOrder = 1;
+  group.add(contactShadowPlane);
 
-  // Foundation timber stilts reaching cleanly into the sand terrace below
-  const stiltPositions: [number, number][] = [
-    [-HOUSE_HALF_W + 0.25, -HOUSE_HALF_D + 0.25],
-    [0, -HOUSE_HALF_D + 0.25],
-    [HOUSE_HALF_W - 0.25, -HOUSE_HALF_D + 0.25],
-    [-HOUSE_HALF_W + 0.25, HOUSE_HALF_D],
-    [HOUSE_HALF_W - 0.25, HOUSE_HALF_D],
-    [-HOUSE_HALF_W + 0.25, HOUSE_HALF_D + porchDepth - 0.2],
-    [-1.4, HOUSE_HALF_D + porchDepth - 0.2],
-    [1.4, HOUSE_HALF_D + porchDepth - 0.2],
-    [HOUSE_HALF_W - 0.25, HOUSE_HALF_D + porchDepth - 0.2],
-  ];
-  for (const [sx, sz] of stiltPositions) {
-    addBox(0.26, 1.4, 0.26, sx, -0.82, sz, darkTimberMat);
+  // Terrain-grounded coral-stone masonry footings + heavy teak stilts
+  const piers = computeFoundationPiers();
+  for (const pier of piers) {
+    const stoneH = Math.max(0.45, pier.pierTopY - pier.pierBottomY);
+    const stoneY = pier.pierBottomY + stoneH * 0.5;
+    // Slightly tapered stone base pier
+    addBox(pier.pierWidth, stoneH, pier.pierWidth, pier.localX, stoneY, pier.localZ, mats.coralStone);
+    // Stone cap collar slab
+    addBox(
+      pier.pierWidth + 0.06,
+      0.08,
+      pier.pierWidth + 0.06,
+      pier.localX,
+      pier.pierTopY + 0.02,
+      pier.localZ,
+      mats.coralStone,
+    );
+
+    // Timber piling rising from stone pier top up to the under-floor bearer beam (y = -0.18)
+    const postTop = -0.16;
+    const postH = Math.max(0.18, postTop - pier.pierTopY);
+    addBox(0.24, postH, 0.24, pier.localX, pier.pierTopY + postH * 0.5, pier.localZ, mats.teakTimber);
   }
 
-  // Porch steps leading gently down to the sandy trail (+Z)
+  // Heavy perimeter bearer & floor rim joists (forming a solid visual deck edge with zero hollow gaps)
+  const deckMinZ = -HOUSE_HALF_D - 0.1;
+  const deckMaxZ = HOUSE_HALF_D + porchDepth + 0.06;
+  const fullDeckD = deckMaxZ - deckMinZ;
+  const fullDeckMidZ = (deckMinZ + deckMaxZ) * 0.5;
+  // Sub-floor dark under-sheathing so plank gaps read as rich crisp shadow lines rather than sky
+  addBox(W + 0.08, 0.14, fullDeckD - 0.08, 0, -0.135, fullDeckMidZ, mats.teakTimber);
+  // Heavy outer rim joists on all 4 sides
+  addBox(W + 0.34, 0.24, 0.14, 0, -0.15, deckMinZ, mats.teakTimber);
+  addBox(W + 0.34, 0.24, 0.14, 0, -0.15, deckMaxZ, mats.teakTimber);
+  addBox(0.14, 0.24, fullDeckD + 0.1, -HOUSE_HALF_W - 0.12, -0.15, fullDeckMidZ, mats.teakTimber);
+  addBox(0.14, 0.24, fullDeckD + 0.1, HOUSE_HALF_W + 0.12, -0.15, fullDeckMidZ, mats.teakTimber);
+  // Exposed cross-joist beam ends under porch overhang
+  for (let jx = -3.6; jx <= 3.65; jx += 1.2) {
+    addBox(0.14, 0.18, fullDeckD + 0.24, jx, -0.22, fullDeckMidZ, mats.teakTimber, group, false);
+  }
+
+  // Properly anchored under-deck horizontal skirt beam & short knee braces connecting porch stilts cleanly to rim joist
+  const porchZ = HOUSE_HALF_D + porchDepth - 0.22;
+  for (const [xLeft, xRight] of [
+    [-HOUSE_HALF_W + 0.22, -1.25],
+    [1.25, HOUSE_HALF_W - 0.22],
+  ]) {
+    const span = xRight - xLeft;
+    const midX = (xLeft + xRight) * 0.5;
+    // Recessed horizontal tie girder running squarely between the two vertical pilings
+    addBox(span, 0.11, 0.11, midX, -0.34, porchZ, mats.teakTimber, group, false);
+    // Two tight 45-deg timber knee braces anchored firmly into both post and rim joist
+    for (const [px, dir] of [
+      [xLeft, 1],
+      [xRight, -1],
+    ] as [number, number][]) {
+      const kb = addBox(0.42, 0.085, 0.085, px + dir * 0.18, -0.32, porchZ, mats.teakTimber, group, false);
+      kb.rotation.z = dir * Math.PI * 0.25;
+    }
+  }
+
+  // ============================================================================
+  // 2. INDIVIDUAL 3D INTERIOR FLOOR PLANKS & FRONT PORCH DECK PLANKS (Instanced)
+  // ============================================================================
+  // A. Interior wide acacia tongue-and-groove floor planks (running East-West along X)
+  const floorRows = 24;
+  const floorPlankD = (D + 0.04) / floorRows;
+  const floorGeo = track(new THREE.BoxGeometry(1, 0.055, floorPlankD - 0.008));
+  const interiorFloorMesh = new THREE.InstancedMesh(floorGeo, mats.floorWood, floorRows * 2);
+  interiorFloorMesh.receiveShadow = true;
+  interiorFloorMesh.castShadow = false;
+  let fIdx = 0;
+  for (let r = 0; r < floorRows; r++) {
+    const pz = -HOUSE_HALF_D + (r + 0.5) * floorPlankD;
+    const splitFrac = 0.28 + ((r * 37) % 100) / 100 * 0.44;
+    const splitX = -HOUSE_HALF_W + splitFrac * W;
+    const segs: [number, number][] = [
+      [-HOUSE_HALF_W, splitX - 0.004],
+      [splitX + 0.004, HOUSE_HALF_W],
+    ];
+    for (let s = 0; s < 2; s++) {
+      const [x0, x1] = segs[s];
+      const len = x1 - x0;
+      const jitterY = (((r * 13 + s * 7) % 11) - 5) * 0.0007;
+      dummy.position.set((x0 + x1) * 0.5, -0.0275 + jitterY, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(len, 1, 1);
+      dummy.updateMatrix();
+      interiorFloorMesh.setMatrixAt(fIdx, dummy.matrix);
+      const shade = 0.88 + (((r * 29 + s * 17) % 19) / 19) * 0.22;
+      tmpColor.setRGB(shade, shade * 0.985, shade * 0.96);
+      interiorFloorMesh.setColorAt(fIdx, tmpColor);
+      fIdx++;
+    }
+  }
+  interiorFloorMesh.instanceMatrix.needsUpdate = true;
+  if (interiorFloorMesh.instanceColor) interiorFloorMesh.instanceColor.needsUpdate = true;
+  interiorFloorMesh.computeBoundingSphere();
+  group.add(interiorFloorMesh);
+
+  // B. Weathered front porch deck planks (running East-West along X with crisp drainage gaps)
+  const porchRows = 12;
+  const porchPlankD = porchDepth / porchRows;
+  const porchPlankGeo = track(new THREE.BoxGeometry(1, 0.055, porchPlankD - 0.014));
+  const porchDeckMesh = new THREE.InstancedMesh(porchPlankGeo, mats.porchDeckWood, porchRows * 2);
+  porchDeckMesh.receiveShadow = true;
+  porchDeckMesh.castShadow = true;
+  let pIdx = 0;
+  for (let r = 0; r < porchRows; r++) {
+    const pz = HOUSE_HALF_D + 0.04 + (r + 0.5) * porchPlankD;
+    const splitFrac = 0.24 + ((r * 53 + 11) % 100) / 100 * 0.52;
+    const splitX = -HOUSE_HALF_W + splitFrac * W;
+    const segs: [number, number][] = [
+      [-HOUSE_HALF_W - 0.06, splitX - 0.005],
+      [splitX + 0.005, HOUSE_HALF_W + 0.06],
+    ];
+    for (let s = 0; s < 2; s++) {
+      const [x0, x1] = segs[s];
+      const len = x1 - x0;
+      const jitterY = (((r * 17 + s * 9) % 9) - 4) * 0.0012;
+      dummy.position.set((x0 + x1) * 0.5, -0.032 + jitterY, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(len, 1, 1);
+      dummy.updateMatrix();
+      porchDeckMesh.setMatrixAt(pIdx, dummy.matrix);
+      const shade = 0.84 + (((r * 23 + s * 31) % 21) / 21) * 0.26;
+      tmpColor.setRGB(shade, shade * 0.99, shade * 0.97);
+      porchDeckMesh.setColorAt(pIdx, tmpColor);
+      pIdx++;
+    }
+  }
+  porchDeckMesh.instanceMatrix.needsUpdate = true;
+  if (porchDeckMesh.instanceColor) porchDeckMesh.instanceColor.needsUpdate = true;
+  porchDeckMesh.computeBoundingSphere();
+  group.add(porchDeckMesh);
+
+  // ============================================================================
+  // 3. HANDCRAFTED ENTRANCE STEPS, PORCH POSTS, KNEE BRACES & RAILINGS
+  // ============================================================================
+  // Solid open-stringer wooden entrance steps resting on coral-stone base blocks
+  const stepZ0 = HOUSE_HALF_D + porchDepth + 0.24;
   for (let i = 0; i < 3; i++) {
-    addBox(2.4, 0.14, 0.45, 0, -0.26 - i * 0.2, HOUSE_HALF_D + porchDepth + 0.22 + i * 0.42, wallWoodMat);
+    const sy = -0.22 - i * 0.2;
+    const sz = stepZ0 + i * 0.43;
+    // Double-board wooden step tread
+    addBox(2.44, 0.075, 0.19, 0, sy, sz - 0.105, mats.porchDeckWood);
+    addBox(2.44, 0.075, 0.19, 0, sy, sz + 0.105, mats.porchDeckWood);
+    // Recessed riser kickboard
+    addBox(2.26, 0.16, 0.05, 0, sy - 0.1, sz - 0.17, mats.teakTimber, group, false);
   }
+  // Angled side stringer beams & stone landing blocks beneath bottom step
+  for (const sx of [-1.14, 1.14]) {
+    const stringer = addBox(0.11, 0.22, 1.68, sx, -0.44, stepZ0 + 0.42, mats.teakTimber);
+    stringer.rotation.x = 0.43;
+    // Ground-anchored stone step footing
+    const stY = groundHeightAt(HOUSE_CENTER.x + sx, HOUSE_CENTER.z + stepZ0 + 0.92) - HOUSE_FLOOR_Y;
+    addBox(0.32, 0.45, 0.42, sx, stY - 0.08, stepZ0 + 0.92, mats.coralStone);
+  }
+  // Low stone stepping slab at base of stairs
+  const footGroundY = groundHeightAt(HOUSE_CENTER.x, HOUSE_CENTER.z + stepZ0 + 1.32) - HOUSE_FLOOR_Y;
+  addBox(2.3, 0.16, 0.56, 0, footGroundY - 0.02, stepZ0 + 1.32, mats.coralStone);
 
-  // Porch posts & wooden railing (leaving wide 2.2m center entrance open)
+  // Porch structural columns with chamfered base collars, top beam & diagonal knee braces!
   const postXs = [-HOUSE_HALF_W + 0.2, -1.25, 1.25, HOUSE_HALF_W - 0.2];
   for (const px of postXs) {
-    addBox(0.18, wallH, 0.18, px, wallH / 2, HOUSE_HALF_D + porchDepth - 0.18, darkTimberMat);
+    addBox(0.20, wallH + 0.06, 0.20, px, wallH * 0.5, porchZ, mats.teakTimber);
+    // Base collar plinth & top capital collar
+    addBox(0.25, 0.12, 0.25, px, 0.06, porchZ, mats.teakTimber, group, false);
+    addBox(0.25, 0.11, 0.25, px, wallH - 0.08, porchZ, mats.teakTimber, group, false);
+    // Forged iron post base strap
+    addBox(0.26, 0.06, 0.26, px, 0.02, porchZ, mats.iron, group, false);
   }
-  // Porch top rail left & right
-  addBox(2.8, 0.1, 0.12, -2.65, 0.95, HOUSE_HALF_D + porchDepth - 0.18, darkTimberMat);
-  addBox(2.8, 0.1, 0.12, 2.65, 0.95, HOUSE_HALF_D + porchDepth - 0.18, darkTimberMat);
-  // Porch side rails
-  addBox(0.12, 0.1, porchDepth - 0.3, -HOUSE_HALF_W + 0.2, 0.95, HOUSE_HALF_D + porchDepth / 2, darkTimberMat);
-  addBox(0.12, 0.1, porchDepth - 0.3, HOUSE_HALF_W - 0.2, 0.95, HOUSE_HALF_D + porchDepth / 2, darkTimberMat);
-  // Balusters (with subtle hand-built weathered tilt variation & salt-worn patch boards)
-  for (let bx = -3.7; bx <= -1.6; bx += 0.42) {
-    addBox(0.06, 0.9, 0.06, bx, 0.45, HOUSE_HALF_D + porchDepth - 0.18, wallWoodMat);
-    addBox(0.06, 0.9, 0.06, -bx, 0.45, HOUSE_HALF_D + porchDepth - 0.18, wallWoodMat);
+  // Heavy front porch eaves header beam running across all 4 posts
+  addBox(W + 0.65, 0.24, 0.24, 0, wallH + 0.06, porchZ, mats.teakTimber);
+
+  // Diagonal timber knee braces at tops of porch columns (signature tropical architecture detail!)
+  const bracePairs: [number, number][] = [
+    [-HOUSE_HALF_W + 0.2, 1],
+    [-1.25, -1],
+    [-1.25, 1],
+    [1.25, -1],
+    [1.25, 1],
+    [HOUSE_HALF_W - 0.2, -1],
+  ];
+  for (const [px, dir] of bracePairs) {
+    const kb = addBox(0.72, 0.11, 0.11, px + dir * 0.28, wallH - 0.24, porchZ, mats.teakTimber, group, false);
+    kb.rotation.z = dir * Math.PI * 0.25;
   }
-  // Subtle physical weathered driftwood repair slats & aged trim patches on exterior walls & porch
-  const weatheredPatchMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x8f7458,
-      map: textures.woodAlbedo,
-      bumpMap: textures.woodBump,
-      bumpScale: 0.075,
-      roughness: 0.94,
-      envMapIntensity: 0.18,
-    }),
-  );
-  const patch1 = addBox(1.15, 0.22, 0.035, -2.95, 0.62, HOUSE_HALF_D + 0.11, weatheredPatchMat);
-  patch1.rotation.z = 0.025;
-  const patch2 = addBox(0.86, 0.19, 0.035, 3.15, 0.46, HOUSE_HALF_D + 0.11, weatheredPatchMat);
-  patch2.rotation.z = -0.02;
-  const patch3 = addBox(0.035, 0.24, 1.35, HOUSE_HALF_W + 0.11, 0.78, 1.1, weatheredPatchMat);
-  patch3.rotation.x = 0.018;
-  const patch4 = addBox(1.3, 0.025, 0.26, -2.1, 0.0, HOUSE_HALF_D + 1.45, weatheredPatchMat);
-  patch4.rotation.y = 0.03;
-
-  // --- Vintage Coastal Wooden Patio Radio on Porch Side Table (Right Side of Front Patio) ---
-  const patioTableX = 2.45;
-  const patioTableZ = HOUSE_HALF_D + 1.05;
-  // Side table
-  addBox(0.76, 0.06, 0.52, patioTableX, 0.66, patioTableZ, wallWoodMat);
-  for (const [lx, lz] of [
-    [-0.31, -0.2],
-    [0.31, -0.2],
-    [-0.31, 0.2],
-    [0.31, 0.2],
-  ]) {
-    addBox(0.06, 0.64, 0.06, patioTableX + lx, 0.32, patioTableZ + lz, darkTimberMat);
+  // Side knee braces connecting outer porch columns back to cabin front corners
+  for (const sx of [-HOUSE_HALF_W + 0.2, HOUSE_HALF_W - 0.2]) {
+    addBox(0.18, 0.20, porchDepth, sx, wallH + 0.04, HOUSE_HALF_D + porchDepth * 0.5, mats.teakTimber);
+    const skb = addBox(0.11, 0.11, 0.72, sx, wallH - 0.24, porchZ - 0.28, mats.teakTimber, group, false);
+    skb.rotation.x = Math.PI * 0.25;
   }
-  // 3D Retro Wooden Tabletop Radio
-  const radioGroup = new THREE.Group();
-  radioGroup.position.set(patioTableX, 0.69, patioTableZ);
-  radioGroup.rotation.y = -0.32; // Angled welcomingly toward patio center & stairs
-  group.add(radioGroup);
 
-  const radioCabinetMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x5c361e,
-      map: textures.woodAlbedo,
-      roughness: 0.58,
-      metalness: 0.04,
-      envMapIntensity: 0.3,
-    }),
-  );
-  const grilleMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xd9c8a5,
-      roughness: 0.92,
-      envMapIntensity: 0.2,
-    }),
-  );
-  const dialGlowMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xf4d28b,
-      emissive: new THREE.Color(0xffaa38),
-      emissiveIntensity: 0.12,
-      roughness: 0.3,
-    }),
-  );
-  const antennaMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xc2cbd1,
-      roughness: 0.24,
-      metalness: 0.88,
-    }),
-  );
-
-  // Main wooden cabinet body
-  addBox(0.42, 0.24, 0.19, 0, 0.12, 0, radioCabinetMat, radioGroup);
-  // Speaker woven cloth grille on left front face
-  addBox(0.21, 0.16, 0.02, -0.075, 0.12, 0.092, grilleMat, radioGroup, false);
-  for (let slat = -2; slat <= 2; slat++) {
-    addBox(0.21, 0.012, 0.024, -0.075, 0.12 + slat * 0.032, 0.095, darkTimberMat, radioGroup, false);
+  // Porch mortised top & bottom rails + chamfered balusters
+  addBox(2.82, 0.095, 0.14, -2.65, 0.96, porchZ, mats.teakTimber);
+  addBox(2.82, 0.095, 0.14, 2.65, 0.96, porchZ, mats.teakTimber);
+  addBox(2.74, 0.075, 0.09, -2.65, 0.14, porchZ, mats.teakTimber, group, false);
+  addBox(2.74, 0.075, 0.09, 2.65, 0.14, porchZ, mats.teakTimber, group, false);
+  // Side rails
+  for (const sx of [-HOUSE_HALF_W + 0.2, HOUSE_HALF_W - 0.2]) {
+    addBox(0.14, 0.095, porchDepth - 0.24, sx, 0.96, HOUSE_HALF_D + porchDepth * 0.5, mats.teakTimber);
+    addBox(0.09, 0.075, porchDepth - 0.28, sx, 0.14, HOUSE_HALF_D + porchDepth * 0.5, mats.teakTimber, group, false);
+    for (let bz = HOUSE_HALF_D + 0.35; bz <= porchZ - 0.32; bz += 0.36) {
+      addBox(0.055, 0.78, 0.055, sx, 0.55, bz, mats.shutterWood, group, false);
+    }
   }
-  // Backlit warm FM tuning dial window on right front face
-  const dialMesh = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.072, 0.02)), dialGlowMat);
-  dialMesh.position.set(0.115, 0.155, 0.092);
-  radioGroup.add(dialMesh);
-  // Red tuning needle
-  const dialNeedle = new THREE.Mesh(
-    track(new THREE.BoxGeometry(0.008, 0.06, 0.024)),
-    track(new THREE.MeshBasicMaterial({ color: 0xd93829 })),
-  );
-  dialNeedle.position.set(0.115, 0.155, 0.096);
-  radioGroup.add(dialNeedle);
-  // Two brushed brass rotary knobs (Volume & Tuning)
-  const knobGeo = track(new THREE.CylinderGeometry(0.02, 0.022, 0.026, 12));
-  knobGeo.rotateX(Math.PI / 2);
-  const knob1 = new THREE.Mesh(knobGeo, brassMat);
-  knob1.position.set(0.08, 0.07, 0.1);
-  const knob2 = new THREE.Mesh(knobGeo, brassMat);
-  knob2.position.set(0.15, 0.07, 0.1);
-  radioGroup.add(knob1, knob2);
-  // Telescoping chrome FM antenna angled toward the island sky
-  const antenna = new THREE.Mesh(track(new THREE.CylinderGeometry(0.004, 0.007, 0.56, 8)), antennaMat);
-  antenna.position.set(0.22, 0.44, -0.05);
-  antenna.rotation.z = -0.34;
-  radioGroup.add(antenna);
-  const antennaTip = new THREE.Mesh(track(new THREE.SphereGeometry(0.011, 8, 8)), antennaMat);
-  antennaTip.position.set(0.315, 0.705, -0.05);
-  radioGroup.add(antennaTip);
+  for (let bx = -3.72; bx <= -1.56; bx += 0.36) {
+    const b1 = addBox(0.055, 0.78, 0.055, bx, 0.55, porchZ, mats.shutterWood, group, false);
+    b1.rotation.z = Math.sin(bx * 7.3) * 0.014;
+    const b2 = addBox(0.055, 0.78, 0.055, -bx, 0.55, porchZ, mats.shutterWood, group, false);
+    b2.rotation.z = Math.cos(bx * 6.1) * 0.014;
+  }
 
-  // --- 2. Timber Walls with Ocean-View Windows & Framed Doorway ---
-  const t = 0.22; // wall thickness
+  // ============================================================================
+  // 4. TRUE THICK FRAMED TIMBER WALLS + INSTANCED EXTERIOR CLAPBOARDS & INTERIOR BOARDS
+  // ============================================================================
+  const openings = getHouseWallOpenings();
 
-  // Helper to build a framed glass window opening
-  const addWindowFrame = (
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    rotY = 0,
-  ) => {
-    const wg = new THREE.Group();
-    wg.position.set(x, y, z);
-    wg.rotation.y = rotY;
-    // Outer frame
-    addBox(w + 0.12, 0.1, 0.28, 0, h / 2, 0, darkTimberMat, wg);
-    addBox(w + 0.12, 0.1, 0.28, 0, -h / 2, 0, darkTimberMat, wg);
-    addBox(0.1, h, 0.28, -w / 2, 0, 0, darkTimberMat, wg);
-    addBox(0.1, h, 0.28, w / 2, 0, 0, darkTimberMat, wg);
-    // Cross mullions
-    addBox(0.05, h - 0.1, 0.08, 0, 0, 0, darkTimberMat, wg);
-    addBox(w - 0.1, 0.05, 0.08, 0, 0, 0, darkTimberMat, wg);
-    // Glass pane
-    const glass = new THREE.Mesh(track(new THREE.PlaneGeometry(w - 0.08, h - 0.08)), glassMat);
-    glass.renderOrder = 3;
-    wg.add(glass);
-    group.add(wg);
-  };
-
-  // FRONT WALL (+Z = HOUSE_HALF_D): Center Doorway (x: -0.75..+0.75, h: 2.35) + Two Panoramic Ocean Windows!
-  // Door jamb pillars
-  addBox(0.16, wallH, 0.28, -0.78, wallH / 2, HOUSE_HALF_D, darkTimberMat);
-  addBox(0.16, wallH, 0.28, 0.78, wallH / 2, HOUSE_HALF_D, darkTimberMat);
-  // Header above door
-  addBox(1.72, wallH - 2.35, t, 0, 2.35 + (wallH - 2.35) / 2, HOUSE_HALF_D, wallWoodMat);
-  // Left front window section (x: -4.2 to -0.82) -> window at x = -2.5, w = 1.9, y = 1.65, h = 1.35
-  addBox(3.4, 0.98, t, -2.5, 0.49, HOUSE_HALF_D, wallWoodMat);
-  addBox(3.4, 0.92, t, -2.5, 2.79, HOUSE_HALF_D, wallWoodMat);
-  addBox(0.8, 1.38, t, -3.82, 1.66, HOUSE_HALF_D, wallWoodMat);
-  addBox(0.8, 1.38, t, -1.18, 1.66, HOUSE_HALF_D, wallWoodMat);
-  addWindowFrame(-2.5, 1.66, HOUSE_HALF_D, 1.84, 1.34, 0);
-  // Right front window section (x: +0.82 to +4.2)
-  addBox(3.4, 0.98, t, 2.5, 0.49, HOUSE_HALF_D, wallWoodMat);
-  addBox(3.4, 0.92, t, 2.5, 2.79, HOUSE_HALF_D, wallWoodMat);
-  addBox(0.8, 1.38, t, 3.82, 1.66, HOUSE_HALF_D, wallWoodMat);
-  addBox(0.8, 1.38, t, 1.18, 1.66, HOUSE_HALF_D, wallWoodMat);
-  addWindowFrame(2.5, 1.66, HOUSE_HALF_D, 1.84, 1.34, 0);
-
-  // BACK WALL (-Z = -HOUSE_HALF_D) with mountain-view window
-  addBox(W, 1.05, t, 0, 0.525, -HOUSE_HALF_D, wallWoodMat);
-  addBox(W, 0.9, t, 0, 2.8, -HOUSE_HALF_D, wallWoodMat);
-  addBox(3.1, 1.35, t, -2.65, 1.7, -HOUSE_HALF_D, wallWoodMat);
-  addBox(3.1, 1.35, t, 2.65, 1.7, -HOUSE_HALF_D, wallWoodMat);
-  addWindowFrame(0, 1.7, -HOUSE_HALF_D, 2.2, 1.3, 0);
-
-  // LEFT WALL (-X = -HOUSE_HALF_W) with sunset beach window
-  addBox(t, 1.0, D, -HOUSE_HALF_W, 0.5, 0, wallWoodMat);
-  addBox(t, 0.92, D, -HOUSE_HALF_W, 2.79, 0, wallWoodMat);
-  addBox(t, 1.38, 2.45, -HOUSE_HALF_W, 1.66, -2.18, wallWoodMat);
-  addBox(t, 1.38, 2.45, -HOUSE_HALF_W, 1.66, 2.18, wallWoodMat);
-  addWindowFrame(-HOUSE_HALF_W, 1.66, 0, 1.9, 1.34, Math.PI / 2);
-
-  // RIGHT WALL (+X = +HOUSE_HALF_W) with lagoon window
-  addBox(t, 1.0, D, HOUSE_HALF_W, 0.5, 0, wallWoodMat);
-  addBox(t, 0.92, D, HOUSE_HALF_W, 2.79, 0, wallWoodMat);
-  addBox(t, 1.38, 2.45, HOUSE_HALF_W, 1.66, -2.18, wallWoodMat);
-  addBox(t, 1.38, 2.45, HOUSE_HALF_W, 1.66, 2.18, wallWoodMat);
-  addWindowFrame(HOUSE_HALF_W, 1.66, 0, 1.9, 1.34, Math.PI / 2);
-
-  // Corner structural timber beams
+  // Heavy corner structural columns (0.28m) with forged iron corner tie plates
   for (const cx of [-HOUSE_HALF_W, HOUSE_HALF_W]) {
     for (const cz of [-HOUSE_HALF_D, HOUSE_HALF_D]) {
-      addBox(0.28, wallH + 0.1, 0.28, cx, wallH / 2, cz, darkTimberMat);
+      addBox(0.28, wallH + 0.18, 0.28, cx, wallH * 0.5 + 0.04, cz, mats.teakTimber);
+      addBox(0.30, 0.10, 0.30, cx, 0.12, cz, mats.iron, group, false);
+      addBox(0.30, 0.10, 0.30, cx, wallH - 0.06, cz, mats.iron, group, false);
     }
   }
+  // Base sill plates & heavy top wall plates along all 4 walls (structural frame!)
+  for (const plateY of [0.06, wallH - 0.04]) {
+    addBox(W + 0.18, 0.14, wallT + 0.04, 0, plateY, -HOUSE_HALF_D, mats.teakTimber);
+    addBox(0.14 + wallT * 0.4, 0.14, D + 0.18, -HOUSE_HALF_W, plateY, 0, mats.teakTimber);
+    addBox(0.14 + wallT * 0.4, 0.14, D + 0.18, HOUSE_HALF_W, plateY, 0, mats.teakTimber);
+  }
+  // Front top plate continuous; front base sill split cleanly around the center doorway
+  addBox(W + 0.18, 0.14, wallT + 0.04, 0, wallH - 0.04, HOUSE_HALF_D, mats.teakTimber);
+  addBox(3.45, 0.14, wallT + 0.04, -2.52, 0.06, HOUSE_HALF_D, mats.teakTimber);
+  addBox(3.45, 0.14, wallT + 0.04, 2.52, 0.06, HOUSE_HALF_D, mats.teakTimber);
 
-  // --- 3. Interactive Hinged Wooden Front Door ---
-  const doorPivot = new THREE.Group();
-  doorPivot.position.set(-0.7, 0, HOUSE_HALF_D);
-  group.add(doorPivot);
-  // Door leaf (width 1.4, height 2.32)
-  const doorLeaf = addBox(1.38, 2.32, 0.1, 0.7, 1.16, 0, darkTimberMat, doorPivot);
-  // Inset vertical planks & upper window pane in door
-  addBox(1.12, 0.95, 0.12, 0.7, 0.62, 0, wallWoodMat, doorPivot);
-  addBox(0.95, 0.75, 0.04, 0.7, 1.68, 0, glassMat, doorPivot, false);
-  // Brass handles both sides
-  addBox(0.06, 0.22, 0.18, 1.24, 1.1, 0, brassMat, doorPivot);
-
-  // --- 4. Pitched Tropical Overhang Roof & Exposed Rafters ---
-  const roofOverhangX = 0.7;
-  const roofLenZ = D + porchDepth + 1.1;
-  const roofCenterZ = porchDepth / 2 - 0.05;
-  const slopeLen = Math.hypot(HOUSE_HALF_W + roofOverhangX, 2.15);
-  const roofAngle = Math.atan2(2.15, HOUSE_HALF_W + roofOverhangX);
-
-  const leftSlope = new THREE.Mesh(track(new THREE.BoxGeometry(slopeLen, 0.18, roofLenZ)), roofMat);
-  leftSlope.position.set(-(HOUSE_HALF_W + roofOverhangX) / 2, wallH + 1.05, roofCenterZ);
-  leftSlope.rotation.z = roofAngle;
-  leftSlope.castShadow = true;
-  leftSlope.receiveShadow = true;
-  group.add(leftSlope);
-
-  const rightSlope = new THREE.Mesh(track(new THREE.BoxGeometry(slopeLen, 0.18, roofLenZ)), roofMat);
-  rightSlope.position.set((HOUSE_HALF_W + roofOverhangX) / 2, wallH + 1.05, roofCenterZ);
-  rightSlope.rotation.z = -roofAngle;
-  rightSlope.castShadow = true;
-  rightSlope.receiveShadow = true;
-  group.add(rightSlope);
-
-  // Ridge cap beam
-  addBox(0.28, 0.26, roofLenZ + 0.12, 0, wallH + 2.14, roofCenterZ, darkTimberMat);
-
-  // Front & back gable triangles
-  const gableShape = new THREE.Shape();
-  gableShape.moveTo(-HOUSE_HALF_W, 0);
-  gableShape.lineTo(HOUSE_HALF_W, 0);
-  gableShape.lineTo(0, 2.08);
-  gableShape.closePath();
-  const gableGeo = track(new THREE.ExtrudeGeometry(gableShape, { depth: 0.18, bevelEnabled: false }));
-  const backGable = new THREE.Mesh(gableGeo, wallWoodMat);
-  backGable.position.set(0, wallH, -HOUSE_HALF_D - 0.09);
-  group.add(backGable);
-  const frontGable = new THREE.Mesh(gableGeo, wallWoodMat);
-  frontGable.position.set(0, wallH, HOUSE_HALF_D - 0.09);
-  group.add(frontGable);
-
-  // Exposed interior ceiling rafters
-  for (let rz = -2.4; rz <= 2.4; rz += 1.6) {
-    addBox(W - 0.3, 0.14, 0.14, 0, wallH - 0.04, rz, darkTimberMat);
+  // Visible interior structural timber studs & corner diagonal braces
+  const interiorStudCoords: [number, number, number][] = [
+    [-2.5, -HOUSE_HALF_D + 0.08, 0],
+    [2.5, -HOUSE_HALF_D + 0.08, 0],
+    [-1.4, -HOUSE_HALF_D + 0.08, 0],
+    [1.4, -HOUSE_HALF_D + 0.08, 0],
+    [-HOUSE_HALF_W + 0.08, -1.65, Math.PI / 2],
+    [-HOUSE_HALF_W + 0.08, 1.65, Math.PI / 2],
+    [HOUSE_HALF_W - 0.08, -1.65, Math.PI / 2],
+    [HOUSE_HALF_W - 0.08, 1.65, Math.PI / 2],
+  ];
+  for (const [sx, sz, rot] of interiorStudCoords) {
+    const stud = addBox(0.12, wallH - 0.14, 0.12, sx, wallH * 0.5, sz, mats.teakTimber, group, false);
+    stud.rotation.y = rot;
   }
 
-  // --- 5. Cozy Interior Furnishings ---
-
-  // A. BEDROOM AREA (Back-Left: x = -2.65, z = -1.9)
-  const bedGroup = new THREE.Group();
-  bedGroup.position.set(-2.65, 0, -1.9);
-  group.add(bedGroup);
-  // Bed timber frame & legs
-  addBox(1.75, 0.22, 2.25, 0, 0.36, 0, darkTimberMat, bedGroup);
-  addBox(1.8, 1.08, 0.14, 0, 0.62, -1.1, darkTimberMat, bedGroup); // Headboard
-  addBox(1.8, 0.58, 0.12, 0, 0.34, 1.1, darkTimberMat, bedGroup); // Footboard
-  // Mattress & Woven Coastal Quilt
-  addBox(1.62, 0.24, 2.08, 0, 0.56, 0, linenMat, bedGroup);
-  addBox(1.66, 0.18, 1.52, 0, 0.62, 0.26, quiltMat, bedGroup);
-  // Two Plump Pillows
-  addBox(0.68, 0.16, 0.42, -0.38, 0.75, -0.78, linenMat, bedGroup);
-  addBox(0.68, 0.16, 0.42, 0.38, 0.75, -0.78, linenMat, bedGroup);
-
-  // Bedside Nightstand + Warm Interior Oil Lamp (x = -1.25, z = -2.55)
-  addBox(0.68, 0.64, 0.58, -1.25, 0.32, -2.55, wallWoodMat);
-  const lampGroup = new THREE.Group();
-  lampGroup.position.set(-1.25, 0.64, -2.55);
-  group.add(lampGroup);
-  const lampBase = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.14, 0.09, 12)), brassMat);
-  lampBase.position.y = 0.045;
-  lampGroup.add(lampBase);
-  const lampShade = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.12, 0.26, 12)), lanternGlassMat);
-  lampShade.position.y = 0.22;
-  lampGroup.add(lampShade);
-  const lampCap = new THREE.Mesh(track(new THREE.ConeGeometry(0.11, 0.08, 12)), brassMat);
-  lampCap.position.y = 0.39;
-  lampGroup.add(lampCap);
-
-  // Warm Interior Ceiling/Room PointLight (stays within 4-6 light budget!)
-  const interiorLight = new THREE.PointLight(0xffb86b, 3.2, 13.5, 1.6);
-  interiorLight.position.set(0, 2.65, -0.4);
-  group.add(interiorLight);
-
-  // Hanging Front Porch Lantern
-  const porchLanternGroup = new THREE.Group();
-  porchLanternGroup.position.set(1.25, 2.55, HOUSE_HALF_D + 0.55);
-  group.add(porchLanternGroup);
-  addBox(0.04, 0.45, 0.04, 0, 0.25, 0, ironMat, porchLanternGroup);
-  const porchGlobe = new THREE.Mesh(
-    track(new THREE.CylinderGeometry(0.1, 0.1, 0.24, 10)),
-    porchLanternGlassMat,
-  );
-  porchLanternGroup.add(porchGlobe);
-  const porchLight = new THREE.PointLight(0xffae52, 2.4, 11, 1.7);
-  porchLight.position.set(1.25, 2.4, HOUSE_HALF_D + 0.85);
-  group.add(porchLight);
-
-  // B. SMALL KITCHEN (Back-Right: x = 2.45, z = -2.45)
-  addBox(2.8, 0.88, 0.82, 2.5, 0.44, -2.75, wallWoodMat);
-  addBox(2.86, 0.08, 0.88, 2.5, 0.9, -2.75, stoneMat); // Stone countertop
-  // Clay water pitcher & cooking bowls
-  const pitcher = new THREE.Mesh(track(new THREE.CylinderGeometry(0.09, 0.15, 0.34, 12)), clayMat);
-  pitcher.position.set(1.7, 1.11, -2.75);
-  group.add(pitcher);
-  const bowl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.11, 0.12, 12)), clayMat);
-  bowl.position.set(2.35, 1.0, -2.72);
-  group.add(bowl);
-  // Wooden cutting board
-  addBox(0.46, 0.04, 0.32, 3.05, 0.96, -2.72, warmFloorMat);
-  // Kitchen shelf above counter
-  addBox(2.4, 0.08, 0.32, 2.5, 1.85, -3.05, darkTimberMat);
-  for (let j = 0; j < 4; j++) {
-    const jar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.07, 0.07, 0.18, 10)), j % 2 === 0 ? clayMat : glassMat);
-    jar.position.set(1.65 + j * 0.52, 1.98, -3.02);
-    group.add(jar);
+  // Generate all individual clapboard spans across all 4 walls
+  interface WallPlankInstance {
+    pos: THREE.Vector3;
+    rot: THREE.Euler;
+    scale: THREE.Vector3;
+    tone: number;
   }
+  const exteriorPlanks: WallPlankInstance[] = [];
+  const interiorPlanks: WallPlankInstance[] = [];
 
-  // C. DINING TABLE & TWO CHAIRS overlooking the Ocean Window (Front-Right: x = 2.35, z = 1.65)
-  const tableX = 2.35;
-  const tableZ = 1.55;
-  addBox(1.55, 0.09, 0.95, tableX, 0.78, tableZ, warmFloorMat);
-  for (const lx of [-0.66, 0.66]) {
-    for (const lz of [-0.36, 0.36]) {
-      addBox(0.08, 0.76, 0.08, tableX + lx, 0.38, tableZ + lz, darkTimberMat);
+  const pushWallPlanks = (
+    spans: PlankSpan[],
+    wallFaceFn: (u: number, y: number, offsetOut: number) => THREE.Vector3,
+    baseRotY: number,
+    outSign: 1 | -1,
+  ) => {
+    for (const sp of spans) {
+      // Exterior beveled horizontal clapboard plank (YXZ order: face wall via Y first, then pitch around local X!)
+      exteriorPlanks.push({
+        pos: wallFaceFn(sp.u, sp.y, wallT * 0.5 - 0.01),
+        rot: new THREE.Euler(outSign * sp.tilt, baseRotY, 0, 'YXZ'),
+        scale: new THREE.Vector3(sp.length, sp.height, sp.thickness),
+        tone: sp.tone,
+      });
+      // Interior warm flat horizontal shiplap plank
+      interiorPlanks.push({
+        pos: wallFaceFn(sp.u, sp.y, -(wallT * 0.5 - 0.035)),
+        rot: new THREE.Euler(0, baseRotY, 0, 'YXZ'),
+        scale: new THREE.Vector3(sp.length, sp.height * 0.95, 0.042),
+        tone: 0.92 + (sp.tone - 0.86) * 0.55,
+      });
     }
-  }
-  // Wooden mug on table
-  const mug = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.055, 0.12, 10)), clayMat);
-  mug.position.set(tableX - 0.3, 0.88, tableZ + 0.1);
-  group.add(mug);
-
-  // Chair 1 (faces ocean window +Z)
-  const buildChair = (cx: number, cz: number, rotY: number) => {
-    const cg = new THREE.Group();
-    cg.position.set(cx, 0, cz);
-    cg.rotation.y = rotY;
-    addBox(0.5, 0.07, 0.48, 0, 0.46, 0, wallWoodMat, cg);
-    addBox(0.5, 0.55, 0.07, 0, 0.74, -0.21, darkTimberMat, cg);
-    for (const lx of [-0.2, 0.2]) {
-      for (const lz of [-0.19, 0.19]) {
-        addBox(0.06, 0.46, 0.06, lx, 0.23, lz, darkTimberMat, cg);
-      }
-    }
-    group.add(cg);
-    return cg;
   };
-  const oceanChair = buildChair(tableX, tableZ - 0.75, 0);
-  buildChair(tableX - 1.05, tableZ, Math.PI / 2);
 
-  // D. STORAGE SHELVES & CHEST (Left Wall: x = -3.65, z = 1.55)
-  addBox(0.46, 1.95, 1.5, -3.78, 0.98, 1.75, darkTimberMat);
-  for (let sy = 0.45; sy <= 1.65; sy += 0.42) {
-    addBox(0.42, 0.06, 1.4, -3.76, sy, 1.75, warmFloorMat);
+  // Front wall (+Z = HOUSE_HALF_D, outward = +Z)
+  pushWallPlanks(
+    generateWallClapboardSpans(W - 0.18, wallH - 0.12, openings.front, 101),
+    (u, y, out) => new THREE.Vector3(u, y + 0.06, HOUSE_HALF_D + out),
+    0,
+    1,
+  );
+  // Back wall (-Z = -HOUSE_HALF_D, outward = -Z)
+  pushWallPlanks(
+    generateWallClapboardSpans(W - 0.18, wallH - 0.12, openings.back, 211),
+    (u, y, out) => new THREE.Vector3(u, y + 0.06, -HOUSE_HALF_D - out),
+    Math.PI,
+    1,
+  );
+  // Left wall (-X = -HOUSE_HALF_W, outward = -X)
+  pushWallPlanks(
+    generateWallClapboardSpans(D - 0.18, wallH - 0.12, openings.left, 317),
+    (u, y, out) => new THREE.Vector3(-HOUSE_HALF_W - out, y + 0.06, u),
+    -Math.PI / 2,
+    1,
+  );
+  // Right wall (+X = HOUSE_HALF_W, outward = +X)
+  pushWallPlanks(
+    generateWallClapboardSpans(D - 0.18, wallH - 0.12, openings.right, 431),
+    (u, y, out) => new THREE.Vector3(HOUSE_HALF_W + out, y + 0.06, u),
+    Math.PI / 2,
+    1,
+  );
+
+  // Also add dark structural wall-core backing strips between exterior & interior planks
+  // (ensuring zero daylight slivers leak between clapboard shadow seams while keeping real depth!)
+  const addWallCore = (w: number, h: number, d: number, x: number, y: number, z: number) =>
+    addBox(w, h, d, x, y, z, mats.teakTimber, group, false);
+  // Front wall core around door & 2 windows
+  addWallCore(3.38, 0.98, 0.12, -2.5, 0.50, HOUSE_HALF_D);
+  addWallCore(3.38, 0.92, 0.12, -2.5, 2.80, HOUSE_HALF_D);
+  addWallCore(0.74, 1.38, 0.12, -3.82, 1.66, HOUSE_HALF_D);
+  addWallCore(0.74, 1.38, 0.12, -1.16, 1.66, HOUSE_HALF_D);
+  addWallCore(3.38, 0.98, 0.12, 2.5, 0.50, HOUSE_HALF_D);
+  addWallCore(3.38, 0.92, 0.12, 2.5, 2.80, HOUSE_HALF_D);
+  addWallCore(0.74, 1.38, 0.12, 3.82, 1.66, HOUSE_HALF_D);
+  addWallCore(0.74, 1.38, 0.12, 1.16, 1.66, HOUSE_HALF_D);
+  addWallCore(1.66, wallH - HOUSE_ARCH.doorHeight, 0.12, 0, HOUSE_ARCH.doorHeight + (wallH - HOUSE_ARCH.doorHeight) * 0.5, HOUSE_HALF_D);
+  // Back wall core
+  addWallCore(W - 0.14, 1.04, 0.12, 0, 0.52, -HOUSE_HALF_D);
+  addWallCore(W - 0.14, 0.92, 0.12, 0, 2.82, -HOUSE_HALF_D);
+  addWallCore(3.04, 1.36, 0.12, -2.65, 1.70, -HOUSE_HALF_D);
+  addWallCore(3.04, 1.36, 0.12, 2.65, 1.70, -HOUSE_HALF_D);
+  // Left & Right wall cores
+  for (const sx of [-HOUSE_HALF_W, HOUSE_HALF_W]) {
+    addWallCore(0.12, 0.99, D - 0.14, sx, 0.495, 0);
+    addWallCore(0.12, 0.94, D - 0.14, sx, 2.81, 0);
+    addWallCore(0.12, 1.38, 2.42, sx, 1.66, -2.18);
+    addWallCore(0.12, 1.38, 2.42, sx, 1.66, 2.18);
   }
-  // Interactive Wooden Storage Chest
-  const chestGroup = new THREE.Group();
-  chestGroup.position.set(-2.55, 0, 2.55);
-  group.add(chestGroup);
-  addBox(1.1, 0.56, 0.62, 0, 0.28, 0, darkTimberMat, chestGroup);
-  addBox(1.14, 0.12, 0.66, 0, 0.6, 0, wallWoodMat, chestGroup);
-  addBox(0.14, 0.12, 0.08, 0, 0.54, 0.34, brassMat, chestGroup);
 
-  // Woven floor rug in center of cabin (offset y = 0.02 so zero z-fighting!)
-  addBox(2.4, 0.02, 1.75, 0.1, 0.02, 0.1, quiltMat, group, false);
+  // Interior timber floor baseboard trim connecting plank floor neatly to walls
+  addBox(W - 0.16, 0.11, 0.045, 0, 0.055, -HOUSE_HALF_D + wallT * 0.5, mats.teakTimber, group, false);
+  addBox(0.045, 0.11, D - 0.16, -HOUSE_HALF_W + wallT * 0.5, 0.055, 0, mats.teakTimber, group, false);
+  addBox(0.045, 0.11, D - 0.16, HOUSE_HALF_W - wallT * 0.5, 0.055, 0, mats.teakTimber, group, false);
 
-  // --- 6. Wall Colliders (in world space, leaving front doorway open when doorOpen) ---
+  // Flush Mitered Front & Rear Triangular Cedar Gables + Framed Tropical Louvered Attic Vents (zero stair-stepping!)
+  const roofRise = HOUSE_ARCH.roofRise;
+  const gableHalfW = HOUSE_HALF_W + 0.04;
+  const gablePeakH = roofRise - 0.04;
+  const gableShape = new THREE.Shape();
+  gableShape.moveTo(-gableHalfW, 0);
+  gableShape.lineTo(gableHalfW, 0);
+  gableShape.lineTo(0, gablePeakH);
+  gableShape.closePath();
+
+  const gableExtrudeGeo = track(
+    new THREE.ExtrudeGeometry(gableShape, { depth: 0.18, bevelEnabled: false }),
+  );
+  // Normalize UVs on extruded gable faces so horizontal cedar plank lines align with lower wall siding
+  const gUv = gableExtrudeGeo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < gUv.count; i++) {
+    gUv.setXY(i, gUv.getX(i) * 0.34, gUv.getY(i) * 0.62);
+  }
+  gUv.needsUpdate = true;
+
+  for (const gz of [HOUSE_HALF_D, -HOUSE_HALF_D]) {
+    const outDir = gz > 0 ? 1 : -1;
+    const gableMesh = new THREE.Mesh(gableExtrudeGeo, mats.cedarWall);
+    gableMesh.position.set(0, wallH - 0.02, gz - 0.09);
+    gableMesh.castShadow = true;
+    gableMesh.receiveShadow = true;
+    group.add(gableMesh);
+
+    // Mitered diagonal teak gable rafters framing the triangle cleanly on both exterior & interior
+    const diagLen = Math.hypot(gableHalfW, gablePeakH);
+    const diagAngle = Math.atan2(gablePeakH, gableHalfW);
+    for (const side of [-1, 1] as const) {
+      const midX = side * gableHalfW * 0.5;
+      const midY = wallH - 0.02 + gablePeakH * 0.5;
+      const beam = addBox(diagLen + 0.12, 0.15, 0.24, midX, midY, gz, mats.teakTimber, group, false);
+      beam.rotation.z = -side * diagAngle;
+    }
+
+    // Framed triangular tropical louvered attic vent near gable peak
+    const ventBaseY = wallH + 1.05;
+    const ventW = 1.24;
+    const ventH = 0.64;
+    const vSideLen = Math.hypot(ventW * 0.5, ventH);
+    const vAngle = Math.atan2(ventH, ventW * 0.5);
+    // Dark recessed vent cavity backing + 4 angled louvers + crisp triangular teak frame
+    const ventBackShape = new THREE.Shape();
+    ventBackShape.moveTo(-ventW * 0.48, 0);
+    ventBackShape.lineTo(ventW * 0.48, 0);
+    ventBackShape.lineTo(0, ventH * 0.94);
+    ventBackShape.closePath();
+    const ventBack = new THREE.Mesh(track(new THREE.ShapeGeometry(ventBackShape)), mats.rattanTie);
+    ventBack.position.set(0, ventBaseY, gz + outDir * 0.105);
+    if (outDir < 0) ventBack.rotation.y = Math.PI;
+    group.add(ventBack);
+
+    addBox(ventW + 0.12, 0.075, 0.12, 0, ventBaseY, gz + outDir * 0.09, mats.teakTimber, group, false);
+    for (const s of [-1, 1] as const) {
+      const vt = addBox(vSideLen + 0.08, 0.075, 0.12, s * ventW * 0.25, ventBaseY + ventH * 0.5, gz + outDir * 0.09, mats.teakTimber, group, false);
+      vt.rotation.z = -s * vAngle;
+    }
+    for (let li = 0; li < 4; li++) {
+      const t = (li + 0.7) / 4.4;
+      const ly = ventBaseY + t * ventH * 0.85;
+      const lw = ventW * (1 - t) * 0.92;
+      const slat = addBox(lw, 0.032, 0.07, 0, ly, gz + outDir * 0.12, mats.shutterWood, group, false);
+      slat.rotation.x = outDir * 0.48;
+    }
+  }
+
+  // Instantiate all exterior clapboard planks & interior wall planks in 2 ultra-fast InstancedMeshes!
+  const unitBox = track(new THREE.BoxGeometry(1, 1, 1));
+  const extPlankMesh = new THREE.InstancedMesh(unitBox, mats.cedarWall, exteriorPlanks.length);
+  extPlankMesh.castShadow = true;
+  extPlankMesh.receiveShadow = true;
+  exteriorPlanks.forEach((p, i) => {
+    dummy.position.copy(p.pos);
+    dummy.rotation.copy(p.rot);
+    dummy.scale.copy(p.scale);
+    dummy.updateMatrix();
+    extPlankMesh.setMatrixAt(i, dummy.matrix);
+    tmpColor.setRGB(p.tone, p.tone * 0.99, p.tone * 0.975);
+    extPlankMesh.setColorAt(i, tmpColor);
+  });
+  extPlankMesh.instanceMatrix.needsUpdate = true;
+  if (extPlankMesh.instanceColor) extPlankMesh.instanceColor.needsUpdate = true;
+  extPlankMesh.computeBoundingSphere();
+  group.add(extPlankMesh);
+
+  const intPlankMesh = new THREE.InstancedMesh(unitBox, mats.cedarInterior, interiorPlanks.length);
+  intPlankMesh.castShadow = false;
+  intPlankMesh.receiveShadow = true;
+  interiorPlanks.forEach((p, i) => {
+    dummy.position.copy(p.pos);
+    dummy.rotation.copy(p.rot);
+    dummy.scale.copy(p.scale);
+    dummy.updateMatrix();
+    intPlankMesh.setMatrixAt(i, dummy.matrix);
+    tmpColor.setRGB(p.tone, p.tone * 0.985, p.tone * 0.96);
+    intPlankMesh.setColorAt(i, tmpColor);
+  });
+  intPlankMesh.instanceMatrix.needsUpdate = true;
+  if (intPlankMesh.instanceColor) intPlankMesh.instanceColor.needsUpdate = true;
+  intPlankMesh.computeBoundingSphere();
+  group.add(intPlankMesh);
+
+  // ============================================================================
+  // 5. FIVE DEEPLY RECESSED SHUTTERED WINDOWS & MULTI-PANEL HINGED FRONT DOOR
+  // ============================================================================
+  // Front panoramic ocean windows (left & right of doorway)
+  buildShutteredWindow(track, mats, group, {
+    x: -2.5,
+    y: 1.66,
+    z: HOUSE_HALF_D,
+    width: 1.84,
+    height: 1.34,
+    rotY: 0,
+    outwardSign: 1,
+    shutterSpread: 0.4,
+  });
+  buildShutteredWindow(track, mats, group, {
+    x: 2.5,
+    y: 1.66,
+    z: HOUSE_HALF_D,
+    width: 1.84,
+    height: 1.34,
+    rotY: 0,
+    outwardSign: 1,
+    shutterSpread: -0.35,
+  });
+  // Back mountain-view window (-Z outward)
+  buildShutteredWindow(track, mats, group, {
+    x: 0,
+    y: 1.70,
+    z: -HOUSE_HALF_D,
+    width: 2.2,
+    height: 1.3,
+    rotY: Math.PI,
+    outwardSign: 1,
+    shutterSpread: 0.25,
+  });
+  // Left sunset-beach window (-X outward)
+  buildShutteredWindow(track, mats, group, {
+    x: -HOUSE_HALF_W,
+    y: 1.66,
+    z: 0,
+    width: 1.9,
+    height: 1.34,
+    rotY: -Math.PI / 2,
+    outwardSign: 1,
+    shutterSpread: -0.2,
+  });
+  // Right lagoon-view window (+X outward)
+  buildShutteredWindow(track, mats, group, {
+    x: HOUSE_HALF_W,
+    y: 1.66,
+    z: 0,
+    width: 1.9,
+    height: 1.34,
+    rotY: Math.PI / 2,
+    outwardSign: 1,
+    shutterSpread: 0.3,
+  });
+
+  // Handcrafted Multi-Panel Hinged Front Door
+  const { doorPivot, doorInteractMesh } = buildFrontDoor(track, mats, group, HOUSE_HALF_D);
+
+  // ============================================================================
+  // 6. EXPOSED CATHEDRAL ROOF STRUCTURE & MULTI-COURSE OVERLAPPING PALM-THATCH ROOF
+  // ============================================================================
+  const roofData = generateThatchRoofBundles();
+  const { bundles, slopeLen, roofAngle, roofLenZ, roofCenterZ } = roofData;
+  const ridgeY = wallH + roofRise;
+  const roofMinZ = roofCenterZ - roofLenZ * 0.5;
+  const roofMaxZ = roofCenterZ + roofLenZ * 0.5;
+
+  // Heavy structural ridge beam running entire roof length (with carved overhanging tail ends)
+  addBox(0.22, 0.28, roofLenZ + 0.28, 0, ridgeY - 0.14, roofCenterZ, mats.teakTimber);
+
+  // Exposed interior king-post trusses (tie beam + king post + angled struts) across cabin & porch!
+  const trussZs = [-2.2, 0.0, 2.2, HOUSE_HALF_D + porchDepth - 0.22];
+  for (const tz of trussZs) {
+    // Horizontal tie beam spanning between walls/porch headers
+    addBox(W + 0.1, 0.17, 0.16, 0, wallH - 0.02, tz, mats.teakTimber);
+    // Vertical king post connecting tie beam to ridge beam
+    addBox(0.15, roofRise - 0.18, 0.14, 0, wallH + (roofRise - 0.18) * 0.5, tz, mats.teakTimber);
+    // Two diagonal timber struts fanning out from king post base to mid-rafters
+    for (const s of [-1, 1]) {
+      const strut = addBox(1.85, 0.12, 0.11, s * 0.85, wallH + 0.58, tz, mats.teakTimber, group, false);
+      strut.rotation.z = s * 0.54;
+    }
+  }
+
+  // Exposed sloping rafters (11 pairs running from ridge beam out past eaves!)
+  const rafterCount = 11;
+  const rafterLen = slopeLen + 0.18;
+  for (let i = 0; i < rafterCount; i++) {
+    const rz = roofMinZ + 0.24 + (i / (rafterCount - 1)) * (roofLenZ - 0.48);
+    for (const side of [-1, 1] as const) {
+      const midDist = rafterLen * 0.48;
+      const rx = side * Math.cos(roofAngle) * midDist;
+      const ry = ridgeY - 0.14 - Math.sin(roofAngle) * midDist;
+      const rafter = addBox(rafterLen, 0.14, 0.11, rx, ry, rz, mats.teakTimber, group, i % 2 === 0);
+      rafter.rotation.z = -side * roofAngle;
+    }
+  }
+
+  // Horizontal bamboo purlins / ceiling battens resting directly atop the rafters (visible from below!)
+  const purlinCount = 7;
+  for (const side of [-1, 1] as const) {
+    for (let p = 0; p < purlinCount; p++) {
+      const d = 0.45 + (p / (purlinCount - 1)) * (slopeLen - 0.52);
+      const px = side * Math.cos(roofAngle) * d;
+      const py = ridgeY - 0.02 - Math.sin(roofAngle) * d;
+      const purlin = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.036, 0.038, roofLenZ + 0.14, 8)),
+        mats.bamboo,
+      );
+      purlin.rotation.x = Math.PI / 2;
+      purlin.position.set(px, py, roofCenterZ);
+      group.add(purlin);
+    }
+
+    // Solid woven-reed sub-roof backing deck sandwiched between rafters and outer thatch courses
+    // (guarantees waterproof interior ceiling with zero gaps while rafters & bamboo battens show underneath!)
+    const subMid = slopeLen * 0.49;
+    const sx = side * Math.cos(roofAngle) * subMid;
+    const sy = ridgeY + 0.05 - Math.sin(roofAngle) * subMid;
+    const subRoof = addBox(slopeLen + 0.06, 0.06, roofLenZ + 0.04, sx, sy, roofCenterZ, mats.thatchUnder, group, true);
+    subRoof.rotation.z = -side * roofAngle;
+  }
+
+  // Carved wooden gable fascia / bargeboards framing front & rear roof edges cleanly
+  for (const fz of [roofMinZ + 0.05, roofMaxZ - 0.05]) {
+    for (const side of [-1, 1] as const) {
+      const mid = slopeLen * 0.49;
+      const fx = side * Math.cos(roofAngle) * mid;
+      const fy = ridgeY - 0.06 - Math.sin(roofAngle) * mid;
+      const fascia = addBox(slopeLen + 0.22, 0.22, 0.075, fx, fy, fz, mats.teakTimber, group, false);
+      fascia.rotation.z = -side * roofAngle;
+    }
+  }
+
+  // MULTI-COURSE OVERLAPPING SCULPTED 3D PALM-LEAF THATCH BUNDLES (InstancedMesh!)
+  const thatchBundleGeo = track(createThatchBundleGeometry());
+  const thatchMesh = new THREE.InstancedMesh(thatchBundleGeo, mats.thatch, bundles.length);
+  thatchMesh.castShadow = true;
+  thatchMesh.receiveShadow = true;
+
+  for (let i = 0; i < bundles.length; i++) {
+    const b = bundles[i];
+    // Step thickness progressively upward slightly for authentic stacked shingle/bundle overlap!
+    const normalLift = 0.14 + b.course * 0.011;
+    const nx = b.side * Math.sin(roofAngle);
+    const ny = Math.cos(roofAngle);
+
+    const bx = b.side * Math.cos(roofAngle) * b.slopeDist + nx * normalLift;
+    const by = ridgeY + 0.05 - Math.sin(roofAngle) * b.slopeDist + ny * normalLift;
+
+    dummy.position.set(bx, by, b.z);
+    // Align +X of bundle geometry pointing down the roof slope (side=+1 -> rotZ=-roofAngle; side=-1 -> rotY=PI, rotZ=-roofAngle)
+    if (b.side === 1) {
+      dummy.rotation.set(0, b.jitterYaw, -roofAngle - 0.045 + b.jitterPitch);
+    } else {
+      dummy.rotation.set(0, Math.PI + b.jitterYaw, -roofAngle - 0.045 + b.jitterPitch);
+    }
+    dummy.scale.set(b.lenSlope, b.thickness, b.widthZ);
+    dummy.updateMatrix();
+    thatchMesh.setMatrixAt(i, dummy.matrix);
+
+    // Rich organic straw / sun-cured tan / weathered umber variation across bundles
+    tmpColor.setRGB(b.tone, b.tone * 0.96, b.tone * 0.88);
+    thatchMesh.setColorAt(i, tmpColor);
+  }
+  thatchMesh.instanceMatrix.needsUpdate = true;
+  if (thatchMesh.instanceColor) thatchMesh.instanceColor.needsUpdate = true;
+  thatchMesh.computeBoundingSphere();
+  group.add(thatchMesh);
+
+  // Thick bundled palm-thatch & bamboo ridge cap lashed with dark rattan bindings!
+  const ridgeCap = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.24, 0.27, roofLenZ + 0.24, 12)),
+    mats.thatch,
+  );
+  ridgeCap.rotation.x = Math.PI / 2;
+  ridgeCap.scale.set(1.35, 0.78, 1);
+  ridgeCap.position.set(0, ridgeY + 0.26, roofCenterZ);
+  ridgeCap.castShadow = true;
+  ridgeCap.receiveShadow = true;
+  group.add(ridgeCap);
+
+  // Twin longitudinal bamboo ridge poles & decorative crossed rattan lashing ties
+  for (const rx of [-0.24, 0.24]) {
+    const pole = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.042, 0.045, roofLenZ + 0.42, 8)),
+      mats.bamboo,
+    );
+    pole.rotation.x = Math.PI / 2;
+    pole.position.set(rx, ridgeY + 0.28, roofCenterZ);
+    group.add(pole);
+  }
+  for (let lz = roofMinZ + 0.4; lz <= roofMaxZ - 0.35; lz += 0.95) {
+    const tie = new THREE.Mesh(track(new THREE.TorusGeometry(0.26, 0.022, 6, 14)), mats.rattanTie);
+    tie.scale.set(1.28, 0.78, 1);
+    tie.position.set(0, ridgeY + 0.26, lz);
+    group.add(tie);
+  }
+
+  // ============================================================================
+  // 7. COZY HANDCRAFTED INTERIOR & FRONT PATIO TAMIL RADIO
+  // ============================================================================
+  const props = buildHouseInteriorAndPatioProps(track, mats, group, HOUSE_HALF_D);
+
+  // ============================================================================
+  // 8. WALL COLLIDERS (Exact same walkable doorway, cabin interior & porch bounds!)
+  // ============================================================================
   const hx = HOUSE_CENTER.x;
   const hz = HOUSE_CENTER.z;
   const colliders: WallCollider[] = [
@@ -608,79 +1055,118 @@ export function buildCosyWoodenHouse(
     { minX: hx + 1.2, maxX: hx + HOUSE_HALF_W + 0.2, minZ: hz + HOUSE_HALF_D + porchDepth - 0.35, maxZ: hz + HOUSE_HALF_D + porchDepth + 0.2 },
   ];
 
-  // --- 7. Interactable Handles ---
+  // ============================================================================
+  // 9. INTERACTABLE HANDLES (Preserving all 7 exact IDs & gameplay interactions)
+  // ============================================================================
   const interactables: HouseInteractable[] = [
     {
       id: 'house_door',
       type: 'door',
       label: 'Front Door',
-      mesh: doorLeaf,
+      mesh: doorInteractMesh,
       worldPos: new THREE.Vector3(hx, HOUSE_FLOOR_Y + 1.2, hz + HOUSE_HALF_D),
     },
     {
       id: 'house_lamp',
       type: 'lamp',
       label: 'Interior Oil Lamp',
-      mesh: lampGroup,
+      mesh: props.lampGroup,
       worldPos: new THREE.Vector3(hx - 1.25, HOUSE_FLOOR_Y + 0.9, hz - 2.55),
     },
     {
       id: 'porch_lamp',
       type: 'lamp',
       label: 'Porch Lantern',
-      mesh: porchLanternGroup,
+      mesh: props.porchLanternGroup,
       worldPos: new THREE.Vector3(hx + 1.25, HOUSE_FLOOR_Y + 2.35, hz + HOUSE_HALF_D + 0.55),
     },
     {
       id: 'house_bed',
       type: 'bed',
       label: 'Wooden Bed (Rest Until Morning)',
-      mesh: bedGroup,
+      mesh: props.bedGroup,
       worldPos: new THREE.Vector3(hx - 2.65, HOUSE_FLOOR_Y + 0.7, hz - 1.9),
     },
     {
       id: 'house_storage',
       type: 'storage',
       label: 'Storage Chest',
-      mesh: chestGroup,
+      mesh: props.chestGroup,
       worldPos: new THREE.Vector3(hx - 2.55, HOUSE_FLOOR_Y + 0.5, hz + 2.55),
     },
     {
       id: 'house_chair',
       type: 'chair',
       label: 'Ocean-View Chair',
-      mesh: oceanChair,
-      worldPos: new THREE.Vector3(hx + tableX, HOUSE_FLOOR_Y + 0.65, hz + tableZ - 0.75),
+      mesh: props.oceanChair,
+      worldPos: new THREE.Vector3(hx + props.tableX, HOUSE_FLOOR_Y + 0.65, hz + props.tableZ - 0.75),
     },
     {
       id: 'patio_radio',
       type: 'radio',
       label: 'Patio Tamil Radio',
-      mesh: radioGroup,
-      worldPos: new THREE.Vector3(hx + patioTableX, HOUSE_FLOOR_Y + 0.85, hz + patioTableZ),
+      mesh: props.radioGroup,
+      worldPos: new THREE.Vector3(hx + props.patioTableX, HOUSE_FLOOR_Y + 0.85, hz + props.patioTableZ),
     },
   ];
 
+  // ============================================================================
+  // 10. REAL-TIME DOOR, LIGHTING, RAIN WETNESS & RADIO DIAL UPDATES
+  // ============================================================================
   let currentDoorAngle = 0;
+  let wetness = 0;
+  const dryCedar = new THREE.Color(0xffffff);
+  const wetCedar = new THREE.Color(0xb8aea3);
+  const dryTeak = new THREE.Color(0xffffff);
+  const wetTeak = new THREE.Color(0xb2a69c);
+  const dryThatch = new THREE.Color(0xffffff);
+  const wetThatch = new THREE.Color(0xb0a390);
+  const dryDeck = new THREE.Color(0xdcc4a8);
+  const wetDeck = new THREE.Color(0x988875);
 
-  const updateState = (state: HouseStateData, dt: number, isNight: boolean, radioPlaying = false) => {
+  const updateState = (
+    state: HouseStateData,
+    dt: number,
+    isNight: boolean,
+    radioPlaying = false,
+    isRaining = false,
+    daylightFactor = isNight ? 0.0 : 1.0,
+  ) => {
     const targetAngle = state.doorOpen ? -Math.PI * 0.58 : 0;
     currentDoorAngle = THREE.MathUtils.damp(currentDoorAngle, targetAngle, 7.5, dt);
     doorPivot.rotation.y = currentDoorAngle;
 
+    // Smoothly damp surface rain wetness on exterior wood & thatch (realistic damp darkening, never plastic!)
+    const targetWet = isRaining ? 1 : 0;
+    wetness = THREE.MathUtils.damp(wetness, targetWet, 1.4, dt);
+    mats.cedarWall.color.copy(dryCedar).lerp(wetCedar, wetness);
+    mats.cedarWall.roughness = THREE.MathUtils.lerp(0.92, 0.80, wetness);
+    mats.teakTimber.color.copy(dryTeak).lerp(wetTeak, wetness);
+    mats.teakTimber.roughness = THREE.MathUtils.lerp(0.90, 0.78, wetness);
+    mats.porchDeckWood.color.copy(dryDeck).lerp(wetDeck, wetness);
+    mats.porchDeckWood.roughness = THREE.MathUtils.lerp(0.93, 0.72, wetness);
+    mats.thatch.color.copy(dryThatch).lerp(wetThatch, wetness);
+    mats.thatch.roughness = THREE.MathUtils.lerp(0.97, 0.86, wetness);
+
+    // Subtle organic flame flicker for interior oil lamp & hanging porch hurricane lantern
     const flicker = 0.95 + Math.sin(performance.now() * 0.009) * 0.05;
-    const lampBoost = isNight ? 1.35 : 0.75;
-    interiorLight.intensity = state.interiorLampOn ? 3.2 * lampBoost * flicker : 0;
-    lanternGlassMat.emissiveIntensity = state.interiorLampOn ? 1.5 : 0.05;
+    const lampBoost = isNight ? 1.48 : 0.72;
+    props.interiorLight.intensity = state.interiorLampOn ? 3.5 * lampBoost * flicker : 0;
+    mats.interiorLampGlass.emissiveIntensity = state.interiorLampOn ? (isNight ? 1.85 : 1.25) : 0.05;
 
-    porchLight.intensity = state.porchLampOn ? 2.6 * lampBoost * flicker : 0;
-    porchLanternGlassMat.emissiveIntensity = state.porchLampOn ? 1.4 : 0.05;
+    props.porchLight.intensity = state.porchLampOn ? 2.8 * lampBoost * flicker : 0;
+    mats.porchLampGlass.emissiveIntensity = state.porchLampOn ? (isNight ? 1.75 : 1.2) : 0.05;
 
-    // Warm backlit tuning dial glow & gentle pulse when live Tamil songs are playing on the patio radio!
-    dialGlowMat.emissiveIntensity = radioPlaying
+    // Natural daylight fill streaming inside through the 5 glass windows & open doorway during daytime
+    const doorBonus = state.doorOpen ? 0.35 : 0.0;
+    const rainDim = isRaining ? 0.55 : 1.0;
+    props.windowFillLight.intensity = Math.max(0, daylightFactor) * (1.05 + doorBonus) * rainDim;
+
+    // Warm backlit tuning dial glow & gentle pulse when live Tamil songs are playing on the patio radio
+    mats.radioDialGlow.emissiveIntensity = radioPlaying
       ? 1.35 + Math.sin(performance.now() * 0.008) * 0.22
       : 0.08;
-    dialNeedle.position.x = radioPlaying
+    props.dialNeedle.position.x = radioPlaying
       ? 0.115 + Math.sin(performance.now() * 0.0012) * 0.025
       : 0.085;
   };
@@ -689,10 +1175,10 @@ export function buildCosyWoodenHouse(
     group,
     colliders,
     interactables,
-    chairSeatPos: new THREE.Vector3(hx + tableX, HOUSE_FLOOR_Y + 1.22, hz + tableZ - 0.72),
+    chairSeatPos: new THREE.Vector3(hx + props.tableX, HOUSE_FLOOR_Y + 1.22, hz + props.tableZ - 0.72),
     chairLookDir: new THREE.Vector3(0, -0.05, 1).normalize(),
     porchSleepPos: new THREE.Vector3(hx - 2.4, HOUSE_FLOOR_Y, hz + HOUSE_HALF_D + 1.2),
-    radioWorldPos: new THREE.Vector3(hx + patioTableX, HOUSE_FLOOR_Y + 0.85, hz + patioTableZ),
+    radioWorldPos: new THREE.Vector3(hx + props.patioTableX, HOUSE_FLOOR_Y + 0.85, hz + props.patioTableZ),
     updateState,
     dispose: () => {
       disposables.forEach((d) => d.dispose());

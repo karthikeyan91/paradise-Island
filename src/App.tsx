@@ -52,6 +52,13 @@ function createInitialHud(): HudSnapshot {
     scooterCharging: true,
     scooterAtDock: true,
     playerHeadingDeg: 180,
+    playerX: 0,
+    playerZ: 15,
+    dogX: 3,
+    dogZ: 21,
+    scooterX: -5.4,
+    scooterZ: 14,
+    mapCampfires: [],
     hasSavedGame: false,
   };
 }
