@@ -11,6 +11,8 @@ interface CampfireVisualNode {
   grillGroup: THREE.Group;
   cookFishGroup: THREE.Group;
   cookFishMat: THREE.MeshStandardMaterial;
+  cookCrabGroup: THREE.Group;
+  cookCrabMat: THREE.MeshStandardMaterial;
   light: THREE.PointLight;
   flames: THREE.Sprite[];
   smokes: { sprite: THREE.Sprite; age: number; driftX: number; driftZ: number }[];
@@ -103,6 +105,7 @@ export function createCampfireVisualSystem(
   const benchGeo = track(new THREE.CylinderGeometry(0.18, 0.21, 1.45, 9));
 
   const cookedColor = new THREE.Color(0xb26528);
+  const cookedCrabColor = new THREE.Color(0xe0481e);
   const rawColor = new THREE.Color();
 
   const buildCampfireNode = (cf: CampfireData): CampfireVisualNode => {
@@ -243,6 +246,44 @@ export function createCampfireVisualSystem(
     cookFishGroup.visible = false;
     group.add(cookFishGroup);
 
+    // 5B. Cooking Beach Crab Visual over the fire / grill
+    const cookCrabGroup = new THREE.Group();
+    const cookCrabMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xc84b2c,
+        roughness: 0.42,
+        metalness: 0.06,
+      }),
+    );
+    const cShell = new THREE.Mesh(track(new THREE.SphereGeometry(0.13, 12, 8)), cookCrabMat);
+    cShell.scale.set(1.22, 0.44, 0.92);
+    cookCrabGroup.add(cShell);
+    const cLegGeo = track(new THREE.BoxGeometry(0.14, 0.02, 0.022));
+    for (let li = 0; li < 3; li++) {
+      const lz = 0.04 - li * 0.06;
+      const legL = new THREE.Mesh(cLegGeo, cookCrabMat);
+      legL.position.set(-0.16, -0.02, lz);
+      legL.rotation.z = 0.28;
+      const legR = new THREE.Mesh(cLegGeo, cookCrabMat);
+      legR.position.set(0.16, -0.02, lz);
+      legR.rotation.z = -0.28;
+      cookCrabGroup.add(legL, legR);
+    }
+    const cClawGeo = track(new THREE.ConeGeometry(0.032, 0.088, 6));
+    for (const side of [-1, 1]) {
+      const claw = new THREE.Mesh(cClawGeo, cookCrabMat);
+      claw.rotation.x = Math.PI * 0.5;
+      claw.rotation.z = side * 0.35;
+      claw.position.set(side * 0.14, 0.01, 0.13);
+      cookCrabGroup.add(claw);
+    }
+    const crabSpit = new THREE.Mesh(track(new THREE.CylinderGeometry(0.012, 0.012, 1.1, 6)), woodMat);
+    crabSpit.rotation.z = Math.PI / 2;
+    cookCrabGroup.add(crabSpit);
+    cookCrabGroup.position.set(0, 0.66, 0);
+    cookCrabGroup.visible = false;
+    group.add(cookCrabGroup);
+
     return {
       id: cf.id,
       group,
@@ -251,6 +292,8 @@ export function createCampfireVisualSystem(
       grillGroup,
       cookFishGroup,
       cookFishMat,
+      cookCrabGroup,
+      cookCrabMat,
       light,
       flames,
       smokes,
@@ -281,14 +324,23 @@ export function createCampfireVisualSystem(
       node.grillGroup.visible = cf.hasGrill;
 
       if (cf.cooking) {
-        node.cookFishGroup.visible = true;
-        node.cookFishGroup.position.y = cf.hasGrill ? 0.68 : 0.62;
+        const isCrab = cf.cooking.fishId === 'raw_crab';
+        node.cookFishGroup.visible = !isCrab;
+        node.cookCrabGroup.visible = isCrab;
         const def = ITEM_CATALOG[cf.cooking.fishId];
         rawColor.setHex(def?.fishColor ?? 0xd95d4a);
-        node.cookFishMat.color.copy(rawColor).lerp(cookedColor, cf.cooking.progress);
-        node.cookFishMat.roughness = 0.34 + cf.cooking.progress * 0.48;
+        if (isCrab) {
+          node.cookCrabGroup.position.y = cf.hasGrill ? 0.67 : 0.61;
+          node.cookCrabMat.color.copy(rawColor).lerp(cookedCrabColor, cf.cooking.progress);
+          node.cookCrabMat.roughness = 0.4 + cf.cooking.progress * 0.42;
+        } else {
+          node.cookFishGroup.position.y = cf.hasGrill ? 0.68 : 0.62;
+          node.cookFishMat.color.copy(rawColor).lerp(cookedColor, cf.cooking.progress);
+          node.cookFishMat.roughness = 0.34 + cf.cooking.progress * 0.48;
+        }
       } else {
         node.cookFishGroup.visible = false;
+        node.cookCrabGroup.visible = false;
       }
     }
   };

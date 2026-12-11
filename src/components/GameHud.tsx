@@ -22,6 +22,7 @@ import {
   Loader2,
   Gamepad2,
   Zap,
+  Globe,
 } from 'lucide-react';
 import { CRAFT_RECIPES, ITEM_CATALOG, canCraftRecipe, getItemCount, isEdibleFood } from '../game/gameLogic';
 import type { IslandEngineApi } from '../game/IslandEngine';
@@ -128,7 +129,7 @@ export function GameHud({ hud, api }: GameHudProps) {
           <span>
             {hud.gamepadConnected
               ? `${hud.gamepadName || 'PS5 DualSense'} · L-Stick Move · R-Stick Look · □ Interact · ✕ Jump · △ Pouch · R2 Action · L1/R1 Gear`
-              : 'WASD Move · Mouse Look · Shift Run · Space Jump · E Interact · I Pouch · R Radio · C Call Dog · PS5 DualSense Supported'}
+              : "WASD Move · Mouse Look · Shift Run · Space Jump · E Interact · M Bird's-Eye · I Pouch · R Radio · C Call Dog"}
           </span>
           <span className="hidden sm:inline opacity-80 whitespace-nowrap">
             {hud.gamepadConnected ? 'Press ✕ to wake up' : 'Press Enter or Space to wake up'}
@@ -295,8 +296,25 @@ export function GameHud({ hud, api }: GameHudProps) {
         <button
           type="button"
           tabIndex={-1}
-          aria-label={hud.muted ? 'Unmute audio [M]' : 'Mute audio [M]'}
-          title={hud.muted ? 'Unmute [M]' : 'Mute [M]'}
+          aria-label={hud.birdEyeActive ? "Exit Bird's-Eye View [M]" : "Bird's-Eye Island View [M]"}
+          title={hud.birdEyeActive ? "Return to First-Person [M]" : "Bird's-Eye View [M]"}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            api?.toggleBirdEye();
+          }}
+          className={`w-10 h-10 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+            hud.birdEyeActive
+              ? 'bg-[#d98c3e] text-[#17110a] border-[#f4c686]'
+              : 'bg-[#0e1a21d9] hover:bg-[#192d38] text-[#7ec9d1] border-[#dfc392]/25'
+          }`}
+        >
+          <Globe className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={hud.muted ? 'Unmute audio [N]' : 'Mute audio [N]'}
+          title={hud.muted ? 'Unmute [N]' : 'Mute [N]'}
           onClick={(e) => {
             e.currentTarget.blur();
             api?.toggleMute();
@@ -324,8 +342,8 @@ export function GameHud({ hud, api }: GameHudProps) {
         <IslandMinimap hud={hud} />
       </div>
 
-      {/* Center Reticle & Contextual World Interaction Prompt */}
-      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && (
+      {/* Center Reticle & Contextual World Interaction Prompt (hidden during Bird's-Eye Aerial View) */}
+      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.birdEyeActive && (
         <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
           {/* Minimal crisp center dot */}
           <div
@@ -397,15 +415,66 @@ export function GameHud({ hud, api }: GameHudProps) {
         </div>
       )}
 
-      {/* Subtle Pointer-Lock Click Hint when unlocked & playing (cleanly separated above hotbar) */}
-      {hud.phase === 'playing' && !hud.pointerLocked && !hud.inventoryOpen && !hud.radioOpen && !hud.isRidingScooter && !hud.gamepadConnected && (
-        <div className="fixed bottom-28 left-1/2 -translate-x-1/2 text-xs text-[#efe5d4] hud-text-shadow whitespace-nowrap">
-          Click view to look around · Right-click ground to build campfire · Press R for Patio Radio · Press I for Pouch
+      {/* Bird's-Eye Island Exploration Compact Control Guide */}
+      {hud.phase === 'playing' && hud.birdEyeActive && !hud.inventoryOpen && !hud.radioOpen && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 pointer-events-auto">
+          <div className="bg-[#0d181feb] border border-[#e4c288]/35 rounded-xl px-4 py-2.5 shadow-xl flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-[#f2e8d8]">
+            <span className="font-semibold text-[#f0be74] flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5" />
+              Bird&apos;s-Eye View
+            </span>
+            <span className="text-[#c8d6dd]">Drag Rotate · Scroll Zoom · WASD Pan</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  api?.resetBirdEye();
+                }}
+                className="px-2.5 py-1 rounded-md bg-[#182c36] hover:bg-[#223d4b] border border-white/12 text-[11px] font-medium text-[#f4ead9] cursor-pointer transition-colors"
+              >
+                Reset [R]
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  api?.toggleBirdEye();
+                }}
+                className="px-2.5 py-1 rounded-md bg-[#d98c3e] hover:bg-[#e59b4c] text-[#17110a] text-[11px] font-semibold cursor-pointer transition-colors"
+              >
+                First-Person [M]
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
+      {/* Calm Patio Relaxation Hint when seated on Front Patio Lounge Chair */}
+      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.birdEyeActive && hud.isSeatedOnPatio && (
+        <div className="fixed bottom-28 left-1/2 -translate-x-1/2 bg-[#0e1a21d9] border border-[#e4c288]/25 rounded-lg px-4 py-1.5 text-xs text-[#f3e9d8] whitespace-nowrap">
+          Ocean-View Patio Lounge · Press E to stand · Press R for Patio Radio · Press M for Bird&apos;s-Eye View
+        </div>
+      )}
+
+      {/* Subtle Pointer-Lock Click Hint when unlocked & playing (cleanly separated above hotbar) */}
+      {hud.phase === 'playing' &&
+        !hud.pointerLocked &&
+        !hud.inventoryOpen &&
+        !hud.radioOpen &&
+        !hud.isRidingScooter &&
+        !hud.birdEyeActive &&
+        !hud.isSeatedOnPatio &&
+        !hud.gamepadConnected && (
+          <div className="fixed bottom-28 left-1/2 -translate-x-1/2 text-xs text-[#efe5d4] hud-text-shadow whitespace-nowrap">
+            Click view to look around · Press M for Bird&apos;s-Eye View · Press R for Patio Radio · Press I for Pouch
+          </div>
+        )}
+
       {/* Solar Mini Scooter Dashboard Strip when Riding */}
-      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && hud.isRidingScooter && (
+      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.birdEyeActive && hud.isRidingScooter && (
         <div className="fixed bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
           <div className="bg-[#0d181feb] border border-[#7ec9d1]/35 rounded-xl px-5 py-2.5 shadow-xl flex items-center gap-5">
             <div className="flex items-baseline gap-1.5">
@@ -453,7 +522,7 @@ export function GameHud({ hud, api }: GameHudProps) {
       )}
 
       {/* Unified Bottom Hotbar Strip (Compact, world-matched, pointer-events-auto) */}
-      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.isRidingScooter && (
+      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.isRidingScooter && !hud.birdEyeActive && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto">
           {equippedDef && (
             <div className="text-xs text-[#f5ecdc] hud-text-shadow flex items-center gap-2">

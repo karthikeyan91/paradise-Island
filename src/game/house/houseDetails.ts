@@ -424,6 +424,9 @@ export function buildHouseInteriorAndPatioProps(
   tableZ: number;
   patioTableX: number;
   patioTableZ: number;
+  patioChair: THREE.Group;
+  patioChairX: number;
+  patioChairZ: number;
 } {
   // --- A. WOVEN PANDANUS FLOOR RUG WITH BRAIDED COASTAL BORDER (y = 0.022) ---
   addTrackedBox(track, 2.55, 0.018, 1.85, 0.12, 0.022, 0.08, mats.wovenMat, group, false, true);
@@ -1010,6 +1013,125 @@ export function buildHouseInteriorAndPatioProps(
   antennaTip.position.set(0.315, 0.705, -0.05);
   radioGroup.add(antennaTip);
 
+  // --- I. HANDCRAFTED TROPICAL TEAK PATIO LOUNGE CHAIR (Opposite Radio, Facing Ocean) ---
+  const patioChairX = -2.42;
+  const patioChairZ = porchZStart + 1.02;
+  const patioChair = new THREE.Group();
+  patioChair.position.set(patioChairX, 0, patioChairZ);
+  patioChair.rotation.y = 0.14; // Facing South (+Z) toward open ocean with gentle inward warmth toward radio
+  group.add(patioChair);
+
+  // Subtle weathered teak side drink rest / coaster pad on right armrest + woven outdoor cushion fabric
+  const cushionCanvasMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xe6dac5,
+      map: mats.quilt.map,
+      roughness: 0.9,
+      metalness: 0.0,
+      envMapIntensity: 0.18,
+    }),
+  );
+  const cushionAccentMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b6e78,
+      roughness: 0.88,
+      metalness: 0.0,
+      envMapIntensity: 0.16,
+    }),
+  );
+
+  // Four sturdy tapered teak legs (angled slightly rearward for coastal Adirondack/lounge posture)
+  for (const side of [-1, 1]) {
+    // Front vertical support post rising to armrest
+    addTrackedBox(track, 0.068, 0.62, 0.068, side * 0.36, 0.31, 0.30, mats.teakTimber, patioChair);
+    // Rear sloped lounge leg supporting reclined backrest
+    const backLeg = new THREE.Mesh(track(new THREE.BoxGeometry(0.068, 0.56, 0.072)), mats.teakTimber);
+    backLeg.position.set(side * 0.36, 0.25, -0.28);
+    backLeg.rotation.x = 0.18;
+    backLeg.castShadow = true;
+    backLeg.receiveShadow = true;
+    patioChair.add(backLeg);
+    // Lower side stretcher rail connecting front & rear legs
+    const stretcher = new THREE.Mesh(track(new THREE.BoxGeometry(0.052, 0.068, 0.66)), mats.teakTimber);
+    stretcher.position.set(side * 0.36, 0.17, 0.01);
+    stretcher.castShadow = true;
+    patioChair.add(stretcher);
+    // Sloped seat frame side rail (slightly higher at knees for ergonomic lounging!)
+    const seatRail = new THREE.Mesh(track(new THREE.BoxGeometry(0.055, 0.078, 0.68)), mats.shutterWood);
+    seatRail.position.set(side * 0.36, 0.39, 0.01);
+    seatRail.rotation.x = -0.09;
+    seatRail.castShadow = true;
+    patioChair.add(seatRail);
+    // Wide sculpted wooden armrest paddles
+    const armRest = new THREE.Mesh(track(new THREE.BoxGeometry(0.115, 0.042, 0.74)), mats.floorWood);
+    armRest.position.set(side * 0.38, 0.635, 0.0);
+    armRest.rotation.x = -0.04;
+    armRest.castShadow = true;
+    armRest.receiveShadow = true;
+    patioChair.add(armRest);
+    // Under-arm diagonal knee brace
+    const brace = new THREE.Mesh(track(new THREE.BoxGeometry(0.04, 0.20, 0.045)), mats.teakTimber);
+    brace.position.set(side * 0.36, 0.52, 0.22);
+    brace.rotation.x = -0.45;
+    patioChair.add(brace);
+  }
+
+  // Front & rear cross apron rails
+  addTrackedBox(track, 0.74, 0.075, 0.052, 0, 0.41, 0.31, mats.teakTimber, patioChair);
+  addTrackedBox(track, 0.74, 0.075, 0.052, 0, 0.35, -0.29, mats.teakTimber, patioChair);
+
+  // Slatted teak wooden seat deck (6 breathable outdoor slats)
+  for (let s = 0; s < 6; s++) {
+    const sz = -0.24 + s * 0.105;
+    const sy = 0.39 + (s - 2.5) * 0.009;
+    addTrackedBox(track, 0.68, 0.026, 0.078, 0, sy, sz, mats.shutterWood, patioChair, false);
+  }
+
+  // Reclined slatted teak backrest frame (18-degree natural relaxation angle!)
+  const backrestGroup = new THREE.Group();
+  backrestGroup.position.set(0, 0.37, -0.29);
+  backrestGroup.rotation.x = -0.28;
+  patioChair.add(backrestGroup);
+
+  for (const side of [-1, 1]) {
+    addTrackedBox(track, 0.062, 0.76, 0.058, side * 0.35, 0.38, 0, mats.teakTimber, backrestGroup);
+  }
+  addTrackedBox(track, 0.76, 0.075, 0.055, 0, 0.73, 0, mats.floorWood, backrestGroup);
+  addTrackedBox(track, 0.68, 0.058, 0.048, 0, 0.14, 0, mats.teakTimber, backrestGroup, false);
+  for (let bx = -0.25; bx <= 0.26; bx += 0.10) {
+    addTrackedBox(track, 0.068, 0.58, 0.024, bx, 0.43, 0, mats.shutterWood, backrestGroup, false);
+  }
+
+  // Comfortable Weather-Resistant Outdoor Seat Cushion & Supportive Back Cushion
+  const seatCushion = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.64, 0.088, 0.58)),
+    cushionCanvasMat,
+  );
+  seatCushion.position.set(0, 0.455, 0.02);
+  seatCushion.rotation.x = -0.09;
+  seatCushion.castShadow = true;
+  seatCushion.receiveShadow = true;
+  patioChair.add(seatCushion);
+
+  const backCushion = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.62, 0.52, 0.095)),
+    cushionCanvasMat,
+  );
+  backCushion.position.set(0, 0.36, 0.065);
+  backCushion.castShadow = true;
+  backCushion.receiveShadow = true;
+  backrestGroup.add(backCushion);
+
+  // Small ocean-teal lumbar throw pillow resting snugly in the chair
+  const lumbarPillow = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.42, 0.21, 0.085)),
+    cushionAccentMat,
+  );
+  lumbarPillow.position.set(0.02, 0.17, 0.125);
+  lumbarPillow.rotation.z = -0.05;
+  lumbarPillow.castShadow = true;
+  backrestGroup.add(lumbarPillow);
+
   return {
     bedGroup,
     lampGroup,
@@ -1029,5 +1151,8 @@ export function buildHouseInteriorAndPatioProps(
     tableZ,
     patioTableX,
     patioTableZ,
+    patioChair,
+    patioChairX,
+    patioChairZ,
   };
 }

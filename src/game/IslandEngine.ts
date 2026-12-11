@@ -1,19 +1,23 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createIslandAudioEngine } from './audioEngine';
+import { createBirdEyeCameraController } from './birdEyeCamera';
 import { createCampfireVisualSystem } from './campfireSystem';
 import { createDogCompanion } from './dogCompanion';
 import { createDualSenseController } from './dualSenseController';
 import { createFirstPersonHands } from './firstPersonHands';
 import { createFishingVisuals } from './fishingVisuals';
 import { createSandFootprintSystem } from './sandFootprints';
-import { getHouseRainShelterVolume } from './rainShelter';
+import { getHouseRainShelterVolume, isPointUnderRainShelter } from './rainShelter';
 import { createShipwreck, SHIPWRECK_POS } from './shipwreck';
 import {
   createSolarScooter,
   SCOOTER_SHED_SPEC,
   type HandlebarGripWorldTransforms,
 } from './solarScooter';
+import { createIslandFarms } from './islandFarms';
+import { ANIMAL_FARM_SPEC, VEGGIE_FARM_SPEC } from './farmLayout';
+import { createVolleyballCompanion } from './volleyballCompanion';
 import { createWildlifeSystem } from './wildlifeSystem';
 import {
   addItem,
@@ -89,6 +93,9 @@ const _move = new THREE.Vector3();
 const _rodTip = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
 const _tempPos = new THREE.Vector3();
+const _fpCamPos = new THREE.Vector3();
+const _fpCamQuat = new THREE.Quaternion();
+const _ballPos = new THREE.Vector3();
 
 const EYE_HEIGHT = 1.66;
 const WALK_SPEED = 4.6;
@@ -103,6 +110,8 @@ export interface IslandEngineApi {
   returnToTitle: () => void;
   toggleInventory: () => void;
   toggleRadio: () => void;
+  toggleBirdEye: () => void;
+  resetBirdEye: () => void;
   radioPlayStation: (station: RadioStation) => void;
   radioTogglePlay: () => void;
   radioNext: () => void;
@@ -186,6 +195,9 @@ export function createIslandEngine(
   const scooter = createSolarScooter(scene, textures);
   const wildlife = createWildlifeSystem(scene, textures);
   const shipwreck = createShipwreck(scene, textures);
+  const farms = createIslandFarms(scene, textures);
+  const birdEye = createBirdEyeCameraController(scene);
+  const volleyball = createVolleyballCompanion(scene, textures, isSoftwareGl ? 1 : 4);
   const allWallColliders = [...house.colliders, ...scooter.shedColliders];
   const rainShelters = [getHouseRainShelterVolume(), scooter.shedRainShelter];
   const campfireVis = createCampfireVisualSystem(scene, textures);
@@ -236,7 +248,11 @@ export function createIslandEngine(
   let energy = 92;
   let comfort = 95;
   let isSeated = false;
+  let seatedMode: 'none' | 'campfire' | 'house_chair' | 'patio_chair' = 'none';
   let seatReturnPos = new THREE.Vector3();
+  const seatTargetEyePos = new THREE.Vector3();
+  const seatCamPos = new THREE.Vector3();
+  let seatBaseYaw = Math.PI;
   let isRidingScooter = false;
 
   let inventory: InventorySlot[] = createInitialInventory();
@@ -295,9 +311,21 @@ export function createIslandEngine(
   };
   syncHandsEquipped();
 
+  const standUpFromSeat = () => {
+    if (!isSeated) return;
+    isSeated = false;
+    seatedMode = 'none';
+    const safe = resolvePlayerPosition(seatReturnPos.x, seatReturnPos.z);
+    playerPos.set(safe.x, getWalkableFloorY(safe.x, safe.z), safe.z);
+    playerVelY = 0;
+    isGrounded = true;
+    pushHud();
+  };
+
   const mountScooter = () => {
     if (isRidingScooter) return;
     isSeated = false;
+    seatedMode = 'none';
     fishing.phase = 'idle';
     fishing.hookedFish = null;
     isRidingScooter = true;
@@ -365,6 +393,7 @@ export function createIslandEngine(
           fishCaughtCount,
           campfiresLitCount,
         },
+        volleyball: volleyball.getSaveState(),
       };
       window.localStorage.setItem(SAVE_STORAGE_KEY, serializeSaveData(payload));
       if (!silent) showToast('Island progress saved.');
@@ -397,6 +426,7 @@ export function createIslandEngine(
       dog.state.thirst = parsed.dog.thirst;
       fishCaughtCount = parsed.stats?.fishCaughtCount ?? 0;
       campfiresLitCount = parsed.stats?.campfiresLitCount ?? 0;
+      volleyball.restoreSaveState(parsed.volleyball ?? null);
       campfireVis.sync(campfires);
       syncHandsEquipped();
       return true;
@@ -410,6 +440,7 @@ export function createIslandEngine(
   let mouseDownLeft = false;
   let mouseDownRight = false;
   let isDraggingLook = false;
+  let isDraggingBirdEye = false;
   let lookDeltaX = 0;
   let lookDeltaY = 0;
   let lastReelSoundTime = 0;
@@ -424,10 +455,17 @@ export function createIslandEngine(
     mouseDownLeft = false;
     mouseDownRight = false;
     isDraggingLook = false;
+    isDraggingBirdEye = false;
   };
 
   const requestLock = () => {
-    if (phase === 'playing' && !inventoryOpen && document.pointerLockElement !== renderer.domElement) {
+    if (
+      phase === 'playing' &&
+      !inventoryOpen &&
+      !radioOpen &&
+      !birdEye.isActive() &&
+      document.pointerLockElement !== renderer.domElement
+    ) {
       renderer.domElement.requestPointerLock?.();
     }
   };
@@ -503,14 +541,23 @@ export function createIslandEngine(
   };
 
   const handlePrimaryAction = () => {
-    if (phase !== 'playing' || inventoryOpen || radioOpen || isRidingScooter) return;
+    if (phase !== 'playing' || inventoryOpen || radioOpen || isRidingScooter || birdEye.isActive()) return;
     audio.unlock();
 
-    if (isSeated) {
-      isSeated = false;
-      playerPos.copy(seatReturnPos);
-      showToast('Stood up.');
+    if (volleyball.isCarried()) {
+      camera.getWorldDirection(_camDir);
+      volleyball.toss(camera.position, _camDir, 6.2);
+      hands.triggerAction('throw');
+      audio.playBallContact();
+      saveProgress(true);
       pushHud();
+      return;
+    }
+
+    if (isSeated) {
+      if (seatedMode === 'patio_chair') return; // Stay peacefully seated when clicking to look around!
+      standUpFromSeat();
+      showToast('Stood up.');
       return;
     }
 
@@ -680,7 +727,7 @@ export function createIslandEngine(
       if (!handRoastFish) {
         const rawSlot = inventory.find((s) => isRawFish(s.id));
         if (!rawSlot) {
-          showToast('Catch a fish first to roast on your wooden stick.');
+          showToast('Catch a fish or beach crab first to roast on your wooden stick.');
           return;
         }
         inventory = consumeItem(inventory, rawSlot.id, 1).inventory;
@@ -708,13 +755,13 @@ export function createIslandEngine(
       return;
     }
 
-    // 9. Holding Raw Fish -> Place directly on nearby lit campfire / grill
+    // 9. Holding Raw Fish or Crab -> Place directly on nearby lit campfire / grill
     if (eq && isRawFish(eq)) {
       const nearLit = campfires.find(
         (c) => c.stage === 'lit' && Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 3.6,
       );
       if (!nearLit) {
-        showToast('Bring raw fish to a lit campfire to cook it.');
+        showToast('Bring raw fish or crab to a lit campfire to cook it.');
         return;
       }
       const res = startCookingOnCampfire(nearLit, eq, nearLit.hasGrill ? 'grill' : 'direct');
@@ -748,14 +795,23 @@ export function createIslandEngine(
   };
 
   const handleSecondaryAction = () => {
-    if (phase !== 'playing' || inventoryOpen || radioOpen || isRidingScooter) return;
+    if (phase !== 'playing' || inventoryOpen || radioOpen || isRidingScooter || birdEye.isActive()) return;
     audio.unlock();
 
-    if (isSeated) {
-      isSeated = false;
-      playerPos.copy(seatReturnPos);
-      showToast('Stood up.');
+    if (volleyball.isCarried()) {
+      camera.getWorldDirection(_camDir);
+      volleyball.putDown(playerPos, _camDir, getWalkableFloorY);
+      hands.triggerAction('putdown');
+      audio.playBallContact();
+      saveProgress(true);
       pushHud();
+      return;
+    }
+
+    if (isSeated) {
+      if (seatedMode === 'patio_chair') return;
+      standUpFromSeat();
+      showToast('Stood up.');
       return;
     }
 
@@ -793,18 +849,39 @@ export function createIslandEngine(
   const computeContextInteraction = () => {
     activePrompt = null;
     activeInteractFn = null;
-    if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+    if (phase !== 'playing' || inventoryOpen || radioOpen || birdEye.isActive()) return;
 
     if (isRidingScooter) {
       return;
     }
 
-    if (isSeated) {
-      activePrompt = { key: 'E', label: 'Stand Up', targetType: 'chair' };
+    if (volleyball.isCarried()) {
+      activePrompt = {
+        key: 'E',
+        label: 'Put Down Volleyball',
+        sublabel: 'Left-Click to gently toss',
+        targetType: 'pickup',
+      };
       activeInteractFn = () => {
-        isSeated = false;
-        playerPos.copy(seatReturnPos);
+        camera.getWorldDirection(_camDir);
+        volleyball.putDown(playerPos, _camDir, getWalkableFloorY);
+        hands.triggerAction('putdown');
+        audio.playBallContact();
+        saveProgress(true);
         pushHud();
+      };
+      return;
+    }
+
+    if (isSeated) {
+      activePrompt = {
+        key: 'E',
+        label: 'Stand Up',
+        sublabel: seatedMode === 'patio_chair' ? 'Leave patio lounge chair' : undefined,
+        targetType: 'chair',
+      };
+      activeInteractFn = () => {
+        standUpFromSeat();
       };
       return;
     }
@@ -903,6 +980,13 @@ export function createIslandEngine(
       let label = 'Tend Campfire';
       let sublabel: string | undefined;
 
+      const rawToCook =
+        eq && isRawFish(eq)
+          ? eq
+          : eq !== 'cooking_grill'
+            ? (inventory.find((s) => isRawFish(s.id))?.id ?? null)
+            : null;
+
       if (cf.stage === 'stones') {
         label = 'Place Branches & Dry Leaves';
         sublabel = 'Needs 3 Branches + 2 Dry Leaves';
@@ -916,8 +1000,8 @@ export function createIslandEngine(
       } else if (cf.cooking) {
         label = `Cooking ${ITEM_CATALOG[cf.cooking.fishId].name} (${Math.round(cf.cooking.progress * 100)}%)`;
         sublabel = 'Press E to sit by the fire';
-      } else if (eq && isRawFish(eq)) {
-        label = `Cook ${ITEM_CATALOG[eq].name}`;
+      } else if (rawToCook) {
+        label = `Cook ${ITEM_CATALOG[rawToCook].name}`;
         sublabel = cf.hasGrill ? 'On Campfire Grill' : 'Over Open Flames';
       } else if (eq === 'cooking_grill' && !cf.hasGrill) {
         label = 'Set Up Campfire Grill Rack';
@@ -962,14 +1046,14 @@ export function createIslandEngine(
           return;
         }
 
-        if (!cf.cooking && eq && isRawFish(eq)) {
-          const res = startCookingOnCampfire(cf, eq, cf.hasGrill ? 'grill' : 'direct');
+        if (!cf.cooking && rawToCook) {
+          const res = startCookingOnCampfire(cf, rawToCook, cf.hasGrill ? 'grill' : 'direct');
           if (res.ok) {
-            inventory = consumeItem(inventory, eq, 1).inventory;
+            inventory = consumeItem(inventory, rawToCook, 1).inventory;
             campfires = campfires.map((c) => (c.id === cf.id ? res.campfire : c));
             campfireVis.sync(campfires);
             hands.triggerAction('putdown');
-            showToast(`Cooking ${ITEM_CATALOG[eq].name} over the flames.`);
+            showToast(`Cooking ${ITEM_CATALOG[rawToCook].name} over the flames.`);
             syncHandsEquipped();
             pushHud();
             return;
@@ -996,6 +1080,7 @@ export function createIslandEngine(
           playerYaw = Math.atan2(cf.x - seat.x, cf.z - seat.z);
           playerPitch = -0.06;
           isSeated = true;
+          seatedMode = 'campfire';
           comfort = Math.min(100, comfort + 18);
           showToast('Sitting warmly beside the campfire. Press E to stand.');
           pushHud();
@@ -1003,7 +1088,7 @@ export function createIslandEngine(
       });
     }
 
-    // 3. Cosy Wooden House Interactables (Door, Lamps, Bed, Storage, Chair)
+    // 3. Cosy Wooden House Interactables (Door, Lamps, Bed, Storage, Interior Chair, Patio Lounge Chair, Radio)
     for (const hi of house.interactables) {
       let label = hi.label;
       let sublabel: string | undefined;
@@ -1020,15 +1105,43 @@ export function createIslandEngine(
         label = 'Open Storage & Crafting';
       } else if (hi.id === 'house_chair') {
         label = 'Sit by the Ocean Window';
+      } else if (hi.id === 'patio_chair') {
+        label = 'Press E to Sit';
+        sublabel = 'Ocean-view patio lounge';
       } else if (hi.id === 'patio_radio') {
         const rs = radio.getSnapshot();
         label = rs.isPlaying ? 'Tune Patio Tamil Radio' : 'Play Patio Tamil Radio';
         sublabel = rs.isPlaying && rs.currentStation ? `Playing: ${rs.currentStation.name}` : 'Real live Tamil & world music';
       }
 
-      const maxDist = hi.id === 'house_door' ? 4.2 : hi.id === 'house_chair' ? 2.15 : hi.id === 'patio_radio' ? 3.4 : 3.0;
-      const minDot = hi.id === 'house_chair' ? 0.78 : hi.id === 'house_door' ? 0.52 : 0.48;
-      const scoreBias = hi.id === 'house_door' ? -0.9 : hi.id === 'patio_radio' ? -0.45 : hi.id === 'house_chair' ? 0.65 : 0;
+      const maxDist =
+        hi.id === 'house_door'
+          ? 4.2
+          : hi.id === 'house_chair'
+            ? 2.15
+            : hi.id === 'patio_chair'
+              ? 3.1
+              : hi.id === 'patio_radio'
+                ? 3.4
+                : 3.0;
+      const minDot =
+        hi.id === 'house_chair'
+          ? 0.78
+          : hi.id === 'house_door'
+            ? 0.52
+            : hi.id === 'patio_chair'
+              ? 0.42
+              : 0.48;
+      const scoreBias =
+        hi.id === 'house_door'
+          ? -0.9
+          : hi.id === 'patio_radio'
+            ? -0.45
+            : hi.id === 'patio_chair'
+              ? -0.35
+              : hi.id === 'house_chair'
+                ? 0.65
+                : 0;
 
       consider(hi.worldPos, maxDist, { key: 'E', label, sublabel, targetType: hi.type }, () => {
         if (hi.id === 'house_door') {
@@ -1063,14 +1176,100 @@ export function createIslandEngine(
           playerYaw = Math.PI; // Facing South (+Z) straight out the ocean window!
           playerPitch = -0.02;
           isSeated = true;
+          seatedMode = 'house_chair';
           comfort = Math.min(100, comfort + 15);
           showToast('Relaxing by the ocean window. Press E or move to stand.');
+        } else if (hi.id === 'patio_chair') {
+          seatReturnPos.copy(house.patioChairStandPos);
+          seatTargetEyePos.copy(house.patioChairSeatPos);
+          seatCamPos.copy(camera.position);
+          seatBaseYaw = house.patioChairYaw;
+          playerPos.set(house.patioChairSeatPos.x, HOUSE_FLOOR_Y, house.patioChairSeatPos.z);
+          playerYaw = house.patioChairYaw;
+          playerPitch = -0.04;
+          isSeated = true;
+          seatedMode = 'patio_chair';
+          comfort = Math.min(100, comfort + 18);
+          showToast('Relaxing on the ocean-view patio. Press E to stand.');
         } else if (hi.id === 'patio_radio') {
           hands.triggerAction('pickup');
           toggleRadio();
         }
         pushHud();
       }, minDot, scoreBias);
+    }
+
+    // 3B. Weathered Island Volleyball Companion (Pick Up / Put Down / Gentle Toss)
+    volleyball.getWorldPosition(_ballPos);
+    consider(
+      _ballPos,
+      2.9,
+      {
+        key: 'E',
+        label: 'Pick Up Volleyball',
+        sublabel: 'Island companion · Left-Click to toss',
+        targetType: 'pickup',
+      },
+      () => {
+        volleyball.pickUp();
+        hands.triggerAction('pickup');
+        audio.playBallContact();
+        showToast('Picked up your island companion. Press E to put down or Left-Click to toss.');
+        pushHud();
+      },
+      0.32,
+      -0.45,
+    );
+
+    // 3C. Island Farms (Spike-Wire Veggie & Fruit Garden + Chicken & Goat Livestock Pasture)
+    for (const fi of farms.getInteractables(eq)) {
+      consider(
+        fi.pos,
+        fi.maxDist,
+        {
+          key: 'E',
+          label: fi.label,
+          sublabel: fi.sublabel,
+          targetType: 'farm',
+        },
+        () => {
+          const res = fi.onInteract(eq);
+          if (!res) return;
+          if (res.consumeEquipped && eq) {
+            inventory = consumeItem(inventory, eq, 1).inventory;
+            syncHandsEquipped();
+          }
+          if (res.awardItem) {
+            inventory = addItem(inventory, res.awardItem.itemId, res.awardItem.amount);
+            syncHandsEquipped();
+          }
+          if (res.comfortBoost) {
+            comfort = Math.min(100, comfort + res.comfortBoost);
+          }
+          if (res.sound === 'door') {
+            audio.playDoorToggle();
+            hands.triggerAction('open_door');
+          } else if (res.sound === 'harvest') {
+            audio.playHarvest();
+            hands.triggerAction('pickup');
+          } else if (res.sound === 'chicken') {
+            audio.playChickenCluck(1.2, false);
+            hands.triggerAction('pet');
+          } else if (res.sound === 'goat') {
+            audio.playGoatBleat(1.2);
+            hands.triggerAction('pet');
+          } else {
+            audio.playPickup();
+            hands.triggerAction('pickup');
+          }
+          dualSense.triggerHaptic(res.sound === 'goat' || res.sound === 'chicken' ? 'pet' : 'ui');
+          showToast(res.toast);
+          saveProgress(true);
+          pushHud();
+        },
+        0.34,
+        fi.kind === 'gate' ? -0.35 : -0.2,
+      );
     }
 
     // 4. World Ground Pickups (Branches, Dry Leaves, Stones, Firewood, Coconuts)
@@ -1120,6 +1319,33 @@ export function createIslandEngine(
         },
         0.38,
         -0.25,
+      );
+    }
+
+    // 4C. Live Beach Crabs (Catch to cook over campfire & eat)
+    for (const crab of wildlife.getCollectibleCrabs()) {
+      consider(
+        new THREE.Vector3(crab.x, crab.y + 0.14, crab.z),
+        3.1,
+        {
+          key: 'E',
+          label: 'Catch Beach Crab',
+          sublabel: 'Cook over campfire & eat',
+          targetType: 'pickup',
+        },
+        () => {
+          if (!wildlife.collectCrab(crab.id)) return;
+          inventory = addItem(inventory, 'raw_crab', 1);
+          hands.triggerAction('pickup');
+          audio.playPickup();
+          dualSense.triggerHaptic('ui');
+          syncHandsEquipped();
+          showToast('Caught a Fresh Beach Crab! Cook it over a campfire to eat.', 3.6);
+          saveProgress(true);
+          pushHud();
+        },
+        0.3,
+        -0.4,
       );
     }
 
@@ -1182,7 +1408,9 @@ export function createIslandEngine(
 
     if (code === 'Escape') {
       e.preventDefault();
-      if (radioOpen) {
+      if (birdEye.isActive()) {
+        toggleBirdEye();
+      } else if (radioOpen) {
         toggleRadio();
       } else if (inventoryOpen) {
         toggleInventory();
@@ -1202,12 +1430,28 @@ export function createIslandEngine(
       return;
     }
 
-    if (code === 'KeyM') {
+    if (code === 'KeyN') {
       toggleMute();
       return;
     }
 
     if (phase !== 'playing') return;
+
+    if (code === 'KeyM') {
+      e.preventDefault();
+      toggleBirdEye();
+      return;
+    }
+
+    if (birdEye.isActive()) {
+      if (code === 'KeyR') {
+        e.preventDefault();
+        resetBirdEye();
+        return;
+      }
+      keys.add(code);
+      return;
+    }
 
     if (code === 'KeyI') {
       e.preventDefault();
@@ -1227,8 +1471,7 @@ export function createIslandEngine(
       if (code === 'Space') {
         e.preventDefault();
         if (isSeated) {
-          isSeated = false;
-          playerPos.copy(seatReturnPos);
+          standUpFromSeat();
         } else {
           jumpBufferTimer = 0.14;
         }
@@ -1263,13 +1506,28 @@ export function createIslandEngine(
   const onKeyUp = (e: KeyboardEvent) => {
     keys.delete(e.code);
     // Variable jump height cut on early Space release
-    if (e.code === 'Space' && playerVelY > 1.8) {
+    if (e.code === 'Space' && playerVelY > 1.8 && !birdEye.isActive()) {
       playerVelY *= 0.55;
+    }
+  };
+
+  const clampSeatedLook = () => {
+    if (isSeated && seatedMode === 'patio_chair') {
+      const diff = Math.atan2(Math.sin(playerYaw - seatBaseYaw), Math.cos(playerYaw - seatBaseYaw));
+      playerYaw = seatBaseYaw + THREE.MathUtils.clamp(diff, -1.38, 1.38);
+      playerPitch = THREE.MathUtils.clamp(playerPitch, -0.42, 0.52);
     }
   };
 
   const onMouseMove = (e: MouseEvent) => {
     if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+    if (birdEye.isActive()) {
+      if (isDraggingBirdEye) {
+        if (Math.abs(e.movementX) > 220 || Math.abs(e.movementY) > 220) return;
+        birdEye.rotateBy(e.movementX, e.movementY);
+      }
+      return;
+    }
     if (pointerLocked || isDraggingLook) {
       // Guard against Chromium PointerLock synthetic cursor-jump spikes (> 180px in one event)
       if (Math.abs(e.movementX) > 220 || Math.abs(e.movementY) > 220) return;
@@ -1278,6 +1536,7 @@ export function createIslandEngine(
       const sens = 0.0022;
       playerYaw -= mx * sens;
       playerPitch = THREE.MathUtils.clamp(playerPitch - my * sens, -1.32, 1.32);
+      clampSeatedLook();
       lookDeltaX += mx;
       lookDeltaY += my;
     }
@@ -1287,6 +1546,13 @@ export function createIslandEngine(
     if (phase !== 'playing' || inventoryOpen || radioOpen) return;
     if (e.target !== renderer.domElement) return;
     audio.unlock();
+
+    if (birdEye.isActive()) {
+      if (e.button === 0 || e.button === 2) {
+        isDraggingBirdEye = true;
+      }
+      return;
+    }
 
     if (!pointerLocked) {
       requestLock();
@@ -1306,6 +1572,7 @@ export function createIslandEngine(
     if (e.button === 0) mouseDownLeft = false;
     if (e.button === 2) mouseDownRight = false;
     isDraggingLook = false;
+    isDraggingBirdEye = false;
   };
 
   const onContextMenu = (e: MouseEvent) => {
@@ -1314,6 +1581,14 @@ export function createIslandEngine(
 
   const onWheel = (e: WheelEvent) => {
     if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+    if (birdEye.isActive()) {
+      e.preventDefault();
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndcX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ndcY = -(((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+      birdEye.zoomBy(e.deltaY, ndcX, ndcY, camera);
+      return;
+    }
     equippedSlot = (equippedSlot + (e.deltaY > 0 ? 1 : 7)) % 8;
     syncHandsEquipped();
     pushHud();
@@ -1350,7 +1625,7 @@ export function createIslandEngine(
   window.addEventListener('mousedown', onMouseDown);
   window.addEventListener('mouseup', onMouseUp);
   window.addEventListener('contextmenu', onContextMenu);
-  window.addEventListener('wheel', onWheel, { passive: true });
+  window.addEventListener('wheel', onWheel, { passive: false });
   document.addEventListener('pointerlockchange', onPointerLockChange);
   window.addEventListener('blur', onWindowBlur);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -1385,6 +1660,9 @@ export function createIslandEngine(
       fishingReelProgress: Math.round(fishing.reelProgress * 100),
       rodRigged: fishing.rodRigged,
       isSeated,
+      isSeatedOnPatio: isSeated && seatedMode === 'patio_chair',
+      birdEyeActive: birdEye.isActive(),
+      carryingVolleyball: volleyball.isCarried(),
       roastingProgress: handRoastFish ? Math.round(handRoastProgress * 100) : null,
       toast: toastText,
       fishCaughtCount,
@@ -1435,6 +1713,11 @@ export function createIslandEngine(
     const wreckResolved = shipwreck.resolveCollision(nextX, nextZ, playerRad);
     nextX = wreckResolved.x;
     nextZ = wreckResolved.z;
+
+    // 1C. Island Farm Perimeter Fences, Gates, Chicken Coop & Goat Shelter Colliders
+    const farmResolved = farms.resolveCollision(nextX, nextZ, playerRad);
+    nextX = farmResolved.x;
+    nextZ = farmResolved.z;
 
     // 2. Tree & Large Boulder Obstacles
     for (const obs of world.obstacles) {
@@ -1675,16 +1958,6 @@ export function createIslandEngine(
       hands.root.visible = true;
 
       if (phase === 'playing' && !inventoryOpen && !radioOpen) {
-        // Right Analog Stick smooth first-person camera look
-        if (pad.connected && (Math.abs(pad.lookX) > 0.001 || Math.abs(pad.lookY) > 0.001)) {
-          const dyaw = pad.lookX * dt * 2.35;
-          const dpitch = pad.lookY * dt * 1.75;
-          playerYaw -= dyaw;
-          playerPitch = THREE.MathUtils.clamp(playerPitch - dpitch, -1.32, 1.32);
-          lookDeltaX += dyaw * 320;
-          lookDeltaY += dpitch * 320;
-        }
-
         const keyFwd =
           (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
           (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
@@ -1692,42 +1965,14 @@ export function createIslandEngine(
           (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
           (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
 
-        if (isRidingScooter) {
-          // --- Solar Mini Scooter First-Person Driving ---
-          const throttleIn = THREE.MathUtils.clamp(
-            keyFwd + (pad.r2Held ? 1 : 0) - (pad.l2Held ? 1 : 0) - (pad.connected ? pad.moveY : 0),
-            -1,
-            1,
-          );
-          scooterThrottleIn = throttleIn;
-          const steerIn = THREE.MathUtils.clamp(
-            keySide + (pad.connected ? pad.moveX : 0),
-            -1,
-            1,
-          );
-
-          const prevScooterYaw = scooter.state.yaw;
-          scooter.update({
-            dt,
-            time: simTime,
-            isRiding: true,
-            throttleInput: throttleIn,
-            steerInput: steerIn,
-            timeOfDay,
-            weather,
-            isNight,
-            obstacles: world.obstacles,
-            wallColliders: allWallColliders,
-          });
-
-          // Rotate first-person view smoothly along with scooter steering while allowing free look
-          playerYaw += scooter.state.yaw - prevScooterYaw;
-          playerPos.set(scooter.state.x, scooter.state.y, scooter.state.z);
-          moveSpeed = Math.abs(scooter.state.speed);
-          isGrounded = true;
-        } else {
-          scooterThrottleIn = 0;
-          // Scooter parked & solar charging while on foot
+        if (birdEye.isActive()) {
+          // Bird's-Eye Aerial Exploration controls — player state & exact position remain preserved!
+          const panFwd = THREE.MathUtils.clamp(keyFwd - (pad.connected ? pad.moveY : 0), -1, 1);
+          const panSide = THREE.MathUtils.clamp(keySide + (pad.connected ? pad.moveX : 0), -1, 1);
+          birdEye.panByInput(panFwd, panSide, dt);
+          if (pad.connected && (Math.abs(pad.lookX) > 0.01 || Math.abs(pad.lookY) > 0.01)) {
+            birdEye.rotateBy(pad.lookX * dt * 240, pad.lookY * dt * 180);
+          }
           scooter.update({
             dt,
             time: simTime,
@@ -1740,18 +1985,77 @@ export function createIslandEngine(
             obstacles: world.obstacles,
             wallColliders: allWallColliders,
           });
-
-          const fwdIn = THREE.MathUtils.clamp(keyFwd - (pad.connected ? pad.moveY : 0), -1, 1);
-          const sideIn = THREE.MathUtils.clamp(keySide + (pad.connected ? pad.moveX : 0), -1, 1);
-
-          // Stand up smoothly if player begins walking while seated
-          if (isSeated && (Math.abs(fwdIn) > 0.1 || Math.abs(sideIn) > 0.1)) {
-            isSeated = false;
-            playerPos.copy(seatReturnPos);
+        } else {
+          // Right Analog Stick smooth first-person camera look
+          if (pad.connected && (Math.abs(pad.lookX) > 0.001 || Math.abs(pad.lookY) > 0.001)) {
+            const dyaw = pad.lookX * dt * 2.35;
+            const dpitch = pad.lookY * dt * 1.75;
+            playerYaw -= dyaw;
+            playerPitch = THREE.MathUtils.clamp(playerPitch - dpitch, -1.32, 1.32);
+            clampSeatedLook();
+            lookDeltaX += dyaw * 320;
+            lookDeltaY += dpitch * 320;
           }
 
-          // First-Person Movement (WASD / Arrows / DualSense Left Stick)
-          if (!isSeated) {
+          if (isRidingScooter) {
+            // --- Solar Mini Scooter First-Person Driving ---
+            const throttleIn = THREE.MathUtils.clamp(
+              keyFwd + (pad.r2Held ? 1 : 0) - (pad.l2Held ? 1 : 0) - (pad.connected ? pad.moveY : 0),
+              -1,
+              1,
+            );
+            scooterThrottleIn = throttleIn;
+            const steerIn = THREE.MathUtils.clamp(
+              keySide + (pad.connected ? pad.moveX : 0),
+              -1,
+              1,
+            );
+
+            const prevScooterYaw = scooter.state.yaw;
+            scooter.update({
+              dt,
+              time: simTime,
+              isRiding: true,
+              throttleInput: throttleIn,
+              steerInput: steerIn,
+              timeOfDay,
+              weather,
+              isNight,
+              obstacles: world.obstacles,
+              wallColliders: allWallColliders,
+            });
+
+            // Rotate first-person view smoothly along with scooter steering while allowing free look
+            playerYaw += scooter.state.yaw - prevScooterYaw;
+            playerPos.set(scooter.state.x, scooter.state.y, scooter.state.z);
+            moveSpeed = Math.abs(scooter.state.speed);
+            isGrounded = true;
+          } else {
+            scooterThrottleIn = 0;
+            // Scooter parked & solar charging while on foot
+            scooter.update({
+              dt,
+              time: simTime,
+              isRiding: false,
+              throttleInput: 0,
+              steerInput: 0,
+              timeOfDay,
+              weather,
+              isNight,
+              obstacles: world.obstacles,
+              wallColliders: allWallColliders,
+            });
+
+            const fwdIn = THREE.MathUtils.clamp(keyFwd - (pad.connected ? pad.moveY : 0), -1, 1);
+            const sideIn = THREE.MathUtils.clamp(keySide + (pad.connected ? pad.moveX : 0), -1, 1);
+
+            // Stand up smoothly if player begins walking while seated (patio lounge stays seated until E/Space!)
+            if (isSeated && seatedMode !== 'patio_chair' && (Math.abs(fwdIn) > 0.1 || Math.abs(sideIn) > 0.1)) {
+              standUpFromSeat();
+            }
+
+            // First-Person Movement (WASD / Arrows / DualSense Left Stick)
+            if (!isSeated) {
             // Cancel fishing if player walks away
             if ((Math.abs(fwdIn) > 0.12 || Math.abs(sideIn) > 0.12) && fishing.phase !== 'idle') {
               fishing.phase = 'idle';
@@ -1841,11 +2145,18 @@ export function createIslandEngine(
               isGrounded = false;
             }
           }
-        }
+          }
 
-        // Keyboard fallback look (Q / brackets when not using mouse) - kept subtle
-        if (keys.has('BracketLeft')) playerYaw += dt * 1.6;
-        if (keys.has('BracketRight')) playerYaw -= dt * 1.6;
+          // Keyboard fallback look (Q / brackets when not using mouse) - kept subtle
+          if (keys.has('BracketLeft')) {
+            playerYaw += dt * 1.6;
+            clampSeatedLook();
+          }
+          if (keys.has('BracketRight')) {
+            playerYaw -= dt * 1.6;
+            clampSeatedLook();
+          }
+        }
       } else if (phase !== 'paused') {
         scooter.update({
           dt,
@@ -1861,11 +2172,20 @@ export function createIslandEngine(
         });
       }
 
-      // First-Person Camera Transform (ALWAYS first-person — including on the Solar Scooter!)
+      // First-Person Camera Transform (ALWAYS first-person — smoothly transitions to Bird's-Eye when toggled!)
       if (isRidingScooter) {
         scooter.getRiderEyePos(camera.position);
         const rideBob = Math.sin(simTime * 19.0) * 0.004 * Math.min(1, Math.abs(scooter.state.speed) / 7);
         camera.position.y += rideBob;
+        headBobY = THREE.MathUtils.damp(headBobY, 0, 12, dt);
+        headBobX = THREE.MathUtils.damp(headBobX, 0, 12, dt);
+      } else if (isSeated && seatedMode === 'patio_chair') {
+        // Smooth transition into ocean-view teak patio lounge chair + gentle calm breathing motion
+        seatCamPos.x = THREE.MathUtils.damp(seatCamPos.x, seatTargetEyePos.x, 7.5, dt);
+        seatCamPos.y = THREE.MathUtils.damp(seatCamPos.y, seatTargetEyePos.y, 7.5, dt);
+        seatCamPos.z = THREE.MathUtils.damp(seatCamPos.z, seatTargetEyePos.z, 7.5, dt);
+        const calmBreath = Math.sin(simTime * 1.45) * 0.008;
+        camera.position.set(seatCamPos.x, seatCamPos.y + calmBreath, seatCamPos.z);
         headBobY = THREE.MathUtils.damp(headBobY, 0, 12, dt);
         headBobX = THREE.MathUtils.damp(headBobX, 0, 12, dt);
       } else {
@@ -1891,18 +2211,36 @@ export function createIslandEngine(
       camera.rotation.z = 0;
 
       // Subtle dynamic FOV sense of speed when sprinting or cruising on the scooter
-      const targetFov = isRidingScooter
-        ? 68 + Math.min(1, Math.abs(scooter.state.speed) / 11) * 4.2
-        : isRunning && moveSpeed > 4.5
-          ? 71.2
-          : 68.0;
+      const targetFov = birdEye.isActive()
+        ? 58.0
+        : isRidingScooter
+          ? 68 + Math.min(1, Math.abs(scooter.state.speed) / 11) * 4.2
+          : isRunning && moveSpeed > 4.5
+            ? 71.2
+            : 68.0;
       if (Math.abs(currentFov - targetFov) > 0.02) {
         currentFov = THREE.MathUtils.damp(currentFov, targetFov, 7, dt);
         camera.fov = currentFov;
         camera.updateProjectionMatrix();
       }
-      // Update camera world matrix BEFORE hand handlebar IK reads worldToLocal(anchorWorldPos)!
+      // Update camera world matrix BEFORE hand handlebar IK & Bird's-Eye camera blending
       camera.updateMatrixWorld(true);
+      _fpCamPos.copy(camera.position);
+      _fpCamQuat.copy(camera.quaternion);
+      const aerialOverride = birdEye.update({
+        dt,
+        time: simTime,
+        fpCamPos: _fpCamPos,
+        fpCamQuat: _fpCamQuat,
+        playerPos,
+        playerYaw,
+        camera,
+      });
+      // Keep ocean-view patio lounge & Bird's-Eye aerial exploration unobstructed by held tools
+      const hideHandsForRelaxOrAerial =
+        (aerialOverride && birdEye.getBlendAlpha() >= 0.12) ||
+        (isSeated && seatedMode === 'patio_chair');
+      hands.root.visible = !hideHandsForRelaxOrAerial;
 
       // Update Fishing Mechanics
       if (phase === 'playing') {
@@ -2146,10 +2484,64 @@ export function createIslandEngine(
             audio.playWaterSplash(true, { x, y: WATER_LEVEL, z });
           }
         },
+        onCrocRipple: (x, y, z, heavy) => {
+          footprints.addWaterRipple({ x, y, z, heavy });
+        },
+        onCrabTrack: (x, _y, z, yaw) => {
+          footprints.addFootprint({
+            x,
+            z,
+            yaw,
+            isLeft: true,
+            isRunning: false,
+            time: simTime,
+            windStrength: atm.windStrength,
+          });
+        },
       });
       shipwreck.update(dt, simTime, atm.windStrength);
       footprints.update(dt, simTime, atm.windStrength);
       const isRainingNow = weather === 'rain' || weather === 'thunderstorm';
+      farms.update({
+        dt,
+        time: simTime,
+        isRaining: isRainingNow,
+        playerPos,
+        onChickenSound: (dist, isRooster) => {
+          if (phase === 'playing') audio.playChickenCluck(dist, isRooster);
+        },
+        onGoatSound: (dist) => {
+          if (phase === 'playing') audio.playGoatBleat(dist);
+        },
+      });
+      if (phase === 'playing' && !isSeated && !isRidingScooter && !birdEye.isActive() && !volleyball.isCarried()) {
+        if (volleyball.nudgeFromPlayer(playerPos, moveSpeed, dt)) {
+          audio.playBallContact();
+        }
+      }
+      const ballShelter = isPointUnderRainShelter(
+        volleyball.state.x,
+        volleyball.state.y,
+        volleyball.state.z,
+        rainShelters,
+      );
+      volleyball.update({
+        dt,
+        time: simTime,
+        isRaining: isRainingNow,
+        isSheltered: ballShelter.sheltered,
+        camera,
+        floorYFn: getWalkableFloorY,
+        wallColliders: allWallColliders,
+        doorOpen: houseState.doorOpen,
+        obstacles: world.obstacles,
+        onBounce: (spd, surf) => {
+          if (phase === 'playing') audio.playBallBounce(spd, surf);
+        },
+        onRoll: (spd, surf) => {
+          if (phase === 'playing') audio.playBallRoll(spd, surf);
+        },
+      });
       const daylightFactor = Math.max(0, Math.min(1, Math.sin(((timeOfDay - 5.5) / 13.5) * Math.PI)));
       house.updateState(
         houseState,
@@ -2212,7 +2604,10 @@ export function createIslandEngine(
       energy = 94;
       comfort = 96;
       isSeated = false;
+      seatedMode = 'none';
       isRidingScooter = false;
+      birdEye.exit();
+      volleyball.restoreSaveState(null);
       inventory = createInitialInventory();
       equippedSlot = 0;
       houseState = { doorOpen: false, interiorLampOn: true, porchLampOn: true };
@@ -2253,6 +2648,7 @@ export function createIslandEngine(
   const returnToTitle = () => {
     saveProgress(true);
     isRidingScooter = false;
+    birdEye.exit();
     phase = 'title';
     inventoryOpen = false;
     radioOpen = false;
@@ -2264,6 +2660,7 @@ export function createIslandEngine(
 
   const toggleInventory = () => {
     if (phase !== 'playing') return;
+    if (birdEye.isActive()) birdEye.exit();
     inventoryOpen = !inventoryOpen;
     if (inventoryOpen) radioOpen = false;
     clearInputs();
@@ -2275,6 +2672,7 @@ export function createIslandEngine(
 
   const toggleRadio = () => {
     if (phase !== 'playing') return;
+    if (birdEye.isActive()) birdEye.exit();
     radioOpen = !radioOpen;
     if (radioOpen) {
       inventoryOpen = false;
@@ -2285,6 +2683,30 @@ export function createIslandEngine(
       }
     }
     clearInputs();
+    pushHud();
+  };
+
+  const toggleBirdEye = () => {
+    if (phase !== 'playing') return;
+    if (birdEye.isActive()) {
+      birdEye.exit();
+      clearInputs();
+      showToast('Returned to First-Person View.', 1.8);
+    } else {
+      inventoryOpen = false;
+      radioOpen = false;
+      clearInputs();
+      releaseLock();
+      birdEye.enter();
+      showToast("Bird's-Eye Island Exploration — Drag to rotate, scroll to zoom, WASD to pan.", 3.2);
+    }
+    pushHud();
+  };
+
+  const resetBirdEye = () => {
+    if (!birdEye.isActive()) return;
+    birdEye.resetView();
+    showToast("Reset Bird's-Eye View to island overview.", 1.8);
     pushHud();
   };
 
@@ -2467,6 +2889,109 @@ export function createIslandEngine(
       timeOfDay = 16.2; // Warm golden late-afternoon tropical sunlight across the wreck!
       weather = 'sunny';
       pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'crab_catch') {
+      startGame(false);
+      // Stand facing a live beach crab with a lit beach campfire 3.4m to the right
+      const cx = -6.5;
+      const cz = 35.1;
+      playerPos.set(cx, groundHeightAt(cx, cz), cz);
+      playerYaw = Math.PI; // Facing +Z straight at crab at (-6.5, 36.8)
+      playerPitch = -0.34;
+      const fireX = -4.2;
+      const fireZ = 34.4;
+      campfires = [
+        {
+          id: 'cf_crab_demo',
+          x: fireX,
+          y: groundHeightAt(fireX, fireZ),
+          z: fireZ,
+          stage: 'lit',
+          fuel: 90,
+          hasGrill: true,
+          cooking: null,
+        },
+      ];
+      campfireVis.sync(campfires);
+      timeOfDay = 11.2;
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'patio_relax') {
+      startGame(false);
+      toastText = null;
+      houseState = { doorOpen: true, interiorLampOn: true, porchLampOn: true };
+      // Stand in front of house facing patio lounge chair, Tamil radio, front steps & weathered volleyball!
+      const px = HOUSE_CENTER.x - 0.15;
+      const pz = HOUSE_CENTER.z + HOUSE_HALF_D + 5.65;
+      playerPos.set(px, groundHeightAt(px, pz), pz);
+      playerYaw = 0.24; // Angled slightly West-North toward teak patio lounge chair & volleyball beside front steps
+      playerPitch = -0.14;
+      timeOfDay = 10.6;
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'patio_seated') {
+      startGame(false);
+      toastText = null;
+      houseState = { doorOpen: true, interiorLampOn: true, porchLampOn: true };
+      seatReturnPos.copy(house.patioChairStandPos);
+      seatTargetEyePos.copy(house.patioChairSeatPos);
+      seatCamPos.copy(house.patioChairSeatPos);
+      seatBaseYaw = house.patioChairYaw;
+      playerPos.set(house.patioChairSeatPos.x, HOUSE_FLOOR_Y, house.patioChairSeatPos.z);
+      playerYaw = house.patioChairYaw;
+      playerPitch = -0.04;
+      isSeated = true;
+      seatedMode = 'patio_chair';
+      timeOfDay = 17.55; // Golden ocean sunset relaxation!
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'croc_close') {
+      startGame(false);
+      toastText = null;
+      // Close shoreline view of the realistic 3.7m saltwater crocodile basking at east-south cove (27.8, 44.6)
+      const cx = 24.4;
+      const cz = 40.8;
+      playerPos.set(cx, groundHeightAt(cx, cz), cz);
+      playerYaw = Math.atan2(-(27.8 - cx), -(44.6 - cz));
+      playerPitch = -0.24;
+      timeOfDay = 10.8;
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'birdeye') {
+      startGame(false);
+      toastText = null;
+      const px = 0.0;
+      const pz = HOUSE_CENTER.z + HOUSE_HALF_D + 5.2;
+      playerPos.set(px, groundHeightAt(px, pz), pz);
+      playerYaw = Math.PI;
+      timeOfDay = 10.8;
+      weather = 'sunny';
+      birdEye.enter(true);
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'veggie_farm') {
+      startGame(false);
+      toastText = null;
+      farms.setGatesOpen(false, false);
+      const px = VEGGIE_FARM_SPEC.centerX + VEGGIE_FARM_SPEC.width * 0.5 + 2.8;
+      const pz = VEGGIE_FARM_SPEC.centerZ + 1.35;
+      playerPos.set(px, groundHeightAt(px, pz), pz);
+      playerYaw = Math.atan2(-(VEGGIE_FARM_SPEC.centerX - 0.5 - px), -(VEGGIE_FARM_SPEC.centerZ - 0.35 - pz));
+      playerPitch = -0.2;
+      timeOfDay = 10.6;
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'animal_farm') {
+      startGame(false);
+      toastText = null;
+      farms.setGatesOpen(false, true);
+      selectHotbarSlot(7);
+      const px = ANIMAL_FARM_SPEC.centerX + 0.3;
+      const pz = ANIMAL_FARM_SPEC.centerZ + ANIMAL_FARM_SPEC.depth * 0.5 + 2.65;
+      playerPos.set(px, groundHeightAt(px, pz), pz);
+      playerYaw = Math.atan2(-(ANIMAL_FARM_SPEC.centerX - px), -(ANIMAL_FARM_SPEC.centerZ - 0.8 - pz));
+      playerPitch = -0.15;
+      timeOfDay = 10.8;
+      weather = 'sunny';
+      pushHud();
     }
   }
 
@@ -2481,6 +3006,8 @@ export function createIslandEngine(
     returnToTitle,
     toggleInventory,
     toggleRadio,
+    toggleBirdEye,
+    resetBirdEye,
     radioPlayStation: (station) => {
       audio.unlock();
       radio.playStation(station);
@@ -2540,6 +3067,9 @@ export function createIslandEngine(
       scooter.dispose();
       wildlife.dispose();
       shipwreck.dispose();
+      farms.dispose();
+      birdEye.dispose();
+      volleyball.dispose();
       dualSense.dispose();
       campfireVis.dispose();
       fishingVis.dispose();

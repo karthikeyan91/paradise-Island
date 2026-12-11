@@ -415,7 +415,9 @@ export function createGripController(): GripController {
     if (itemId === 'fire_starter') return 'fire_starter';
     if (itemId === 'fetch_stick' || itemId === 'branch' || itemId === 'firewood') return 'stick';
     if (itemId === 'cooking_grill') return 'grill';
-    if (itemId === 'stone' || itemId === 'coconut') return 'spherical';
+    if (itemId === 'stone' || itemId === 'coconut' || itemId === 'raw_crab' || itemId === 'cooked_crab') {
+      return 'spherical';
+    }
     if (ITEM_CATALOG[itemId]?.fishColor !== undefined) return 'fish';
     return 'relaxed';
   };

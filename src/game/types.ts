@@ -26,14 +26,23 @@ export type ItemId =
   | 'raw_mahi'
   | 'raw_trevally'
   | 'raw_seabass'
+  | 'raw_crab'
   | 'cooked_snapper'
   | 'cooked_trout'
   | 'cooked_mahi'
   | 'cooked_trevally'
   | 'cooked_seabass'
+  | 'cooked_crab'
   | 'old_compass'
   | 'ship_journal'
-  | 'old_map';
+  | 'old_map'
+  | 'tomato'
+  | 'carrot'
+  | 'sweet_corn'
+  | 'pineapple'
+  | 'mango'
+  | 'fresh_egg'
+  | 'goat_milk';
 
 export interface ItemDefinition {
   id: ItemId;
@@ -160,7 +169,8 @@ export interface InteractionPrompt {
     | 'campfire'
     | 'tree'
     | 'freshwater'
-    | 'ocean';
+    | 'ocean'
+    | 'farm';
 }
 
 export interface HudSnapshot {
@@ -184,6 +194,9 @@ export interface HudSnapshot {
   fishingReelProgress: number;
   rodRigged: boolean;
   isSeated: boolean;
+  isSeatedOnPatio: boolean;
+  birdEyeActive: boolean;
+  carryingVolleyball: boolean;
   roastingProgress: number | null;
   toast: string | null;
   fishCaughtCount: number;
@@ -236,6 +249,12 @@ export interface IslandSaveData {
     happiness: number;
     hunger: number;
     thirst: number;
+  };
+  volleyball?: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
   };
   stats: {
     fishCaughtCount: number;

@@ -50,6 +50,12 @@ export interface IslandAudioEngine {
   playEatCrunch: () => void;
   playDoorToggle: () => void;
   playPickup: () => void;
+  playBallContact: () => void;
+  playBallBounce: (impactSpeed: number, surface: SurfaceType) => void;
+  playBallRoll: (speed: number, surface: SurfaceType) => void;
+  playHarvest: () => void;
+  playChickenCluck: (distance: number, isRooster?: boolean) => void;
+  playGoatBleat: (distance: number) => void;
   playThunder: () => void;
   dispose: () => void;
 }
@@ -597,6 +603,48 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playTone(440, 620, 0.09, 0.09, 'sine');
   };
 
+  const playBallContact = () => {
+    // Soft hollow stitched-leather fabric pat when picking up or cradling the volleyball
+    playTone(165, 118, 0.085, 0.09, 'sine');
+    playBurstNoise(0.06, 'bandpass', 620, 0.06, 1.4);
+  };
+
+  const playBallBounce = (impactSpeed: number, surface: SurfaceType) => {
+    const norm = Math.min(1, Math.max(0.15, (impactSpeed - 0.5) / 6.5));
+    const baseFreq = surface === 'wood' ? 185 : surface === 'beach' ? 128 : 152;
+    playTone(baseFreq, baseFreq * 0.62, 0.11, 0.16 * norm, 'sine');
+    playBurstNoise(0.055, 'bandpass', surface === 'wood' ? 920 : 520, 0.075 * norm, 1.3);
+  };
+
+  const playBallRoll = (speed: number, surface: SurfaceType) => {
+    const norm = Math.min(1, speed / 3.8);
+    const freq = surface === 'wood' ? 320 : 680;
+    playBurstNoise(0.12, 'bandpass', freq, 0.032 * norm, 1.6);
+  };
+
+  const playHarvest = () => {
+    playBurstNoise(0.11, 'bandpass', 2100, 0.10, 1.2);
+    playTone(390, 580, 0.11, 0.085, 'sine');
+  };
+
+  const playChickenCluck = (distance: number, isRooster = false) => {
+    const atten = Math.max(0.06, Math.min(1, 1 - distance / 26));
+    if (isRooster) {
+      playTone(620, 960, 0.18, 0.09 * atten, 'triangle');
+      window.setTimeout(() => playTone(980, 760, 0.34, 0.10 * atten, 'sawtooth'), 170);
+    } else {
+      playTone(540, 390, 0.065, 0.08 * atten, 'triangle');
+      window.setTimeout(() => playTone(580, 420, 0.06, 0.07 * atten, 'triangle'), 90);
+    }
+  };
+
+  const playGoatBleat = (distance: number) => {
+    const atten = Math.max(0.06, Math.min(1, 1 - distance / 28));
+    // Warm soft vibrato goat bleat
+    playTone(255, 295, 0.16, 0.095 * atten, 'sawtooth');
+    window.setTimeout(() => playTone(285, 225, 0.24, 0.09 * atten, 'triangle'), 110);
+  };
+
   const playThunder = () => {
     playBurstNoise(2.4, 'lowpass', 155, 0.38, 0.7);
     playTone(68, 32, 1.8, 0.22, 'sawtooth');
@@ -622,6 +670,12 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playEatCrunch,
     playDoorToggle,
     playPickup,
+    playBallContact,
+    playBallBounce,
+    playBallRoll,
+    playHarvest,
+    playChickenCluck,
+    playGoatBleat,
     playThunder,
     dispose: () => {
       if (ctx) {

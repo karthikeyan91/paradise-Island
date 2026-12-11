@@ -6,6 +6,7 @@ import {
   terrainSlopeAt,
   trailFactorAt,
 } from './terrainMath';
+import { isInsideAnyFarmFootprint } from './farmLayout';
 import type { TextureBundle } from './textures';
 import type { ItemId } from './types';
 import { buildVegetationSystem } from './vegetation/vegetationSystem';
@@ -523,6 +524,7 @@ export function buildIslandWorld(
     const y = groundHeightAt(x, z);
     if (y < -0.15) continue;
     if (isInsideHouseFootprint(x, z, 4.5)) continue;
+    if (isInsideAnyFarmFootprint(x, z, 1.8)) continue;
     if (trailFactorAt(x, z) > 0.32) continue;
 
     const s = 0.52 + rand() * 1.55;

@@ -9,6 +9,7 @@ import {
   groundHeightAt,
   trailFactorAt,
 } from '../game/terrainMath';
+import { getAnimalFarmBounds, getVeggieFarmBounds } from '../game/farmLayout';
 import type { HudSnapshot } from '../game/types';
 
 interface IslandMinimapProps {
@@ -150,6 +151,12 @@ export function IslandMinimap({ hud }: IslandMinimapProps) {
   const wreckPos = worldToMapNorm(-27.5, 47.8);
   const dogPos = worldToMapNorm(hud.dogX, hud.dogZ);
   const scooterPos = worldToMapNorm(hud.scooterX, hud.scooterZ);
+  const vfBounds = getVeggieFarmBounds(0);
+  const vfTL = worldToMapNorm(vfBounds.minX, vfBounds.minZ);
+  const vfBR = worldToMapNorm(vfBounds.maxX, vfBounds.maxZ);
+  const afBounds = getAnimalFarmBounds(0);
+  const afTL = worldToMapNorm(afBounds.minX, afBounds.minZ);
+  const afBR = worldToMapNorm(afBounds.maxX, afBounds.maxZ);
   const zoneName = getIslandZoneName(hud.playerX, hud.playerZ);
 
   const mapDimClass = expanded ? 'w-[252px] h-[252px]' : 'w-[172px] h-[172px]';
@@ -192,6 +199,33 @@ export function IslandMinimap({ hud }: IslandMinimapProps) {
               strokeWidth="0.55"
             />
           </g>
+
+          {/* Veggie & Fruit Farm (Spike-Wire Garden) */}
+          <rect
+            x={(vfTL.u * 100).toFixed(2)}
+            y={(vfTL.v * 100).toFixed(2)}
+            width={Math.max(2.6, (vfBR.u - vfTL.u) * 100).toFixed(2)}
+            height={Math.max(2.4, (vfBR.v - vfTL.v) * 100).toFixed(2)}
+            rx="0.6"
+            fill="#5fae4c"
+            fillOpacity="0.82"
+            stroke="#c6d0d8"
+            strokeDasharray="0.9 0.55"
+            strokeWidth="0.55"
+          />
+
+          {/* Chicken & Goat Livestock Farm */}
+          <rect
+            x={(afTL.u * 100).toFixed(2)}
+            y={(afTL.v * 100).toFixed(2)}
+            width={Math.max(2.8, (afBR.u - afTL.u) * 100).toFixed(2)}
+            height={Math.max(2.5, (afBR.v - afTL.v) * 100).toFixed(2)}
+            rx="0.6"
+            fill="#c99c58"
+            fillOpacity="0.8"
+            stroke="#5a3c20"
+            strokeWidth="0.6"
+          />
 
           {/* Wooden Cabin Landmark */}
           <g transform={`translate(${(housePos.u * 100).toFixed(2)}, ${(housePos.v * 100).toFixed(2)})`}>

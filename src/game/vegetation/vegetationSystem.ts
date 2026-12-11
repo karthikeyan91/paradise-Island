@@ -9,6 +9,7 @@ import {
   terrainSlopeAt,
   trailFactorAt,
 } from '../terrainMath';
+import { isInsideAnyFarmFootprint } from '../farmLayout';
 import type { TreeObstacle } from '../worldBuilder';
 import {
   type VegetationLod,
@@ -84,6 +85,7 @@ export function computeGrassDensityAt(x: number, z: number): number {
   if (Math.abs(x - (HOUSE_CENTER.x + 7.45)) <= 2.25 && Math.abs(z - (HOUSE_CENTER.z + 2.15)) <= 2.45) {
     return 0;
   }
+  if (isInsideAnyFarmFootprint(x, z, 0.9)) return 0;
   if (trailFactorAt(x, z) > 0.36) return 0;
   if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius + 0.6)) return 0;
 
@@ -324,6 +326,7 @@ export function buildVegetationSystem(scene: THREE.Scene): VegetationSystem {
     if (y < 1.2 || y > 18.0) continue;
     if (distFromHome(x, z) < 19.5) continue;
     if (isInsideHouseFootprint(x, z, 8.0)) continue;
+    if (isInsideAnyFarmFootprint(x, z, 2.2)) continue;
     if (trailFactorAt(x, z) > 0.35) continue;
     if (Math.abs(x) < 12 && z > 14 && z < 38) continue;
     if (obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < 3.6)) continue;
@@ -506,6 +509,7 @@ export function buildVegetationSystem(scene: THREE.Scene): VegetationSystem {
     if (y < 2.1 || y > 28.0) continue;
     if (distFromHome(x, z) < 13.5) continue;
     if (isInsideHouseFootprint(x, z, 4.5)) continue;
+    if (isInsideAnyFarmFootprint(x, z, 1.5)) continue;
     if (trailFactorAt(x, z) > 0.34) continue;
     if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius - 0.1)) continue;
     const s = 0.72 + rand() * 0.78;

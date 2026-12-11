@@ -48,6 +48,9 @@ export interface HouseRig {
   interactables: HouseInteractable[];
   chairSeatPos: THREE.Vector3;
   chairLookDir: THREE.Vector3;
+  patioChairSeatPos: THREE.Vector3;
+  patioChairStandPos: THREE.Vector3;
+  patioChairYaw: number;
   porchSleepPos: THREE.Vector3;
   radioWorldPos: THREE.Vector3;
   updateState: (
@@ -1120,6 +1123,13 @@ export function buildCosyWoodenHouse(
       mesh: props.radioGroup,
       worldPos: new THREE.Vector3(hx + props.patioTableX, HOUSE_FLOOR_Y + 0.85, hz + props.patioTableZ),
     },
+    {
+      id: 'patio_chair',
+      type: 'chair',
+      label: 'Patio Lounge Chair',
+      mesh: props.patioChair,
+      worldPos: new THREE.Vector3(hx + props.patioChairX, HOUSE_FLOOR_Y + 0.62, hz + props.patioChairZ),
+    },
   ];
 
   // ============================================================================
@@ -1202,6 +1212,17 @@ export function buildCosyWoodenHouse(
     interactables,
     chairSeatPos: new THREE.Vector3(hx + props.tableX, HOUSE_FLOOR_Y + 1.22, hz + props.tableZ - 0.72),
     chairLookDir: new THREE.Vector3(0, -0.05, 1).normalize(),
+    patioChairSeatPos: new THREE.Vector3(
+      hx + props.patioChairX,
+      HOUSE_FLOOR_Y + 1.18,
+      hz + props.patioChairZ + 0.06,
+    ),
+    patioChairStandPos: new THREE.Vector3(
+      hx + props.patioChairX + 1.02,
+      HOUSE_FLOOR_Y,
+      hz + props.patioChairZ + 0.14,
+    ),
+    patioChairYaw: Math.PI - 0.14, // Faces South (+Z) over open turquoise ocean with gentle angle toward patio radio
     porchSleepPos: new THREE.Vector3(hx - 2.4, HOUSE_FLOOR_Y, hz + HOUSE_HALF_D + 1.2),
     radioWorldPos: new THREE.Vector3(hx + props.patioTableX, HOUSE_FLOOR_Y + 0.85, hz + props.patioTableZ),
     updateState,

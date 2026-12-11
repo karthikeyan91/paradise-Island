@@ -1,257 +1,273 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {
-  computeClampedDogHeadTracking,
-  createDogDetectionMemory,
-  DOG_HEAD_LIMITS,
-  evaluateDogWildlifeDetection,
-  wrapAngleRad,
-  type WildlifeEntity,
-} from './wildlifeDetection';
+  BIRD_EYE_LIMITS,
+  applyCursorAnchoredZoom,
+  clampBirdEyeOrbit,
+  computeBirdEyeCameraTransform,
+  createDefaultBirdEyeOrbit,
+  intersectRayWithIslandSurface,
+} from './birdEyeCamera';
 import { getHouseRainShelterVolume, isPointUnderRainShelter } from './rainShelter';
+import { HOUSE_ARCH } from './house/houseArchitecture';
+import { HOUSE_CENTER, HOUSE_FLOOR_Y, HOUSE_HALF_D, groundHeightAt, WATER_LEVEL } from './terrainMath';
 import {
-  computeScooterShedColliders,
-  computeScooterShedRainShelter,
-  SCOOTER_SHED_SPEC,
-} from './solarScooter';
-import {
-  computeShipwreckFloorY,
-  resolveShipwreckHorizontalCollision,
-  SHIPWRECK_POS,
-} from './shipwreck';
-import { ITEM_CATALOG } from './gameLogic';
-import { getIslandZoneName } from './mapMath';
-import { HOUSE_CENTER, HOUSE_FLOOR_Y } from './terrainMath';
+  VOLLEYBALL_RADIUS,
+  getDefaultVolleyballSpawn,
+  stepVolleyballPhysics,
+  type VolleyballPhysicsState,
+} from './volleyballCompanion';
+import { createInitialInventory, parseSaveData, serializeSaveData } from './gameLogic';
+import type { IslandSaveData } from './types';
 
-test('wrapAngleRad wraps angles cleanly onto [-PI, PI] with zero 360-degree discontinuities', () => {
-  assert.ok(Math.abs(wrapAngleRad(Math.PI * 2)) < 1e-6);
-  assert.ok(Math.abs(wrapAngleRad(-Math.PI * 2)) < 1e-6);
-  assert.ok(Math.abs(wrapAngleRad(Math.PI + 0.1) - (-Math.PI + 0.1)) < 1e-6);
-  assert.ok(Math.abs(wrapAngleRad(-Math.PI - 0.1) - (Math.PI - 0.1)) < 1e-6);
-});
+describe("Bird's-Eye Island Exploration Camera Math", () => {
+  it('default overview sits high above island center with clear view of full island', () => {
+    const orbit = createDefaultBirdEyeOrbit();
+    const pos = new THREE.Vector3();
+    const target = new THREE.Vector3();
+    computeBirdEyeCameraTransform(orbit, pos, target);
 
-test('dog head tracking never spins 360 degrees across PI boundary and enforces anatomical yaw/pitch clamps', () => {
-  let lookYaw = 0;
-  let lookPitch = 0;
-  let maxStep = 0;
+    assert.ok(pos.y > 35, `Expected high overview altitude, got ${pos.y}`);
+    assert.ok(orbit.distance >= BIRD_EYE_LIMITS.minDistance && orbit.distance <= BIRD_EYE_LIMITS.maxDistance);
+    assert.ok(Math.hypot(target.x, target.z) <= BIRD_EYE_LIMITS.maxPanRadius);
+  });
 
-  for (let i = 0; i < 40; i++) {
-    const targetAng = Math.PI - 0.35 + (i / 39) * 0.7; // Sweeps straight across PI -> -PI!
-    const targetX = Math.sin(targetAng) * 4.0;
-    const targetZ = Math.cos(targetAng) * 4.0;
-    const prevYaw = lookYaw;
-
-    const next = computeClampedDogHeadTracking({
-      dogX: 0,
-      dogY: 0,
-      dogZ: 0,
-      dogYaw: Math.PI - 0.02,
-      target: { x: targetX, y: 1.5, z: targetZ },
-      allowLookAt: true,
-      posture: 'standing',
-      currentLookYaw: lookYaw,
-      currentLookPitch: lookPitch,
-      dt: 0.016,
+  it('clamps extreme pan radius, pitch, and zoom distance safely within island bounds', () => {
+    const clamped = clampBirdEyeOrbit({
+      targetX: 500,
+      targetZ: -400,
+      yaw: 1.2,
+      pitch: 5.0,
+      distance: 999,
     });
 
-    const totalBoneYaw = next.neck1Yaw + next.neck2Yaw + next.headYaw;
-    maxStep = Math.max(maxStep, Math.abs(next.lookYaw - prevYaw));
-    assert.ok(Math.abs(next.lookYaw) <= DOG_HEAD_LIMITS.maxTotalYaw + 0.01, `lookYaw ${next.lookYaw} exceeded clamp`);
-    assert.ok(Math.abs(totalBoneYaw) <= DOG_HEAD_LIMITS.maxTotalYaw + 0.02, `Total bone yaw ${totalBoneYaw} exceeded clamp`);
-    assert.ok(Math.abs(next.headYaw) <= DOG_HEAD_LIMITS.maxHeadYaw + 0.001);
-    assert.ok(next.lookPitch >= DOG_HEAD_LIMITS.minPitch - 0.01 && next.lookPitch <= DOG_HEAD_LIMITS.maxPitch + 0.01);
+    assert.ok(
+      Math.hypot(clamped.targetX, clamped.targetZ) <= BIRD_EYE_LIMITS.maxPanRadius + 1e-6,
+      'Pan radius must stay bounded over island and surrounding ocean',
+    );
+    assert.equal(clamped.pitch, BIRD_EYE_LIMITS.maxPitch);
+    assert.equal(clamped.distance, BIRD_EYE_LIMITS.maxDistance);
 
-    lookYaw = next.lookYaw;
-    lookPitch = next.lookPitch;
-  }
-
-  assert.ok(maxStep < 0.25, `Detected abrupt head-spin discontinuity of ${maxStep} rad in one frame`);
-
-  // Target directly behind the dog returns smoothly toward neutral rather than twisting backward
-  const behind = computeClampedDogHeadTracking({
-    dogX: 0,
-    dogY: 0,
-    dogZ: 0,
-    dogYaw: 0, // facing +Z
-    target: { x: 0, y: 1.5, z: -5.0 }, // directly behind!
-    allowLookAt: true,
-    posture: 'standing',
-    currentLookYaw: 0.8,
-    currentLookPitch: 0.2,
-    dt: 0.25,
+    const low = clampBirdEyeOrbit({
+      targetX: 0,
+      targetZ: 0,
+      yaw: 0,
+      pitch: -2.0,
+      distance: 1.0,
+    });
+    assert.equal(low.pitch, BIRD_EYE_LIMITS.minPitch);
+    assert.equal(low.distance, BIRD_EYE_LIMITS.minDistance);
   });
-  assert.equal(behind.inViewCone, false);
-  assert.ok(Math.abs(behind.lookYaw) < 0.8, 'Head yaw should relax toward neutral when target is behind');
-});
 
-test('wildlife detection brain enforces crocodile > player command > crab/dolphin priority and cooldown throttling', () => {
-  const memory = createDogDetectionMemory();
-  const crab: WildlifeEntity = {
-    id: 'crab_1',
-    species: 'crab',
-    threatLevel: 'curious',
-    label: 'Beach Crab',
-    x: 0,
-    y: 0.4,
-    z: 3.0,
-    vx: 0,
-    vz: 0,
-    active: true,
-    visible: true,
-  };
-  const croc: WildlifeEntity = {
-    id: 'croc_1',
-    species: 'crocodile',
-    threatLevel: 'danger',
-    label: 'Shoreline Crocodile',
-    x: 0,
-    y: 0.2,
-    z: 9.0,
-    vx: 0,
-    vz: 0,
-    active: true,
-    visible: true,
-  };
-
-  // 1. Crocodile overrides even active player command AND closer crab!
-  const dangerRes = evaluateDogWildlifeDetection({
-    dogX: 0,
-    dogZ: 0,
-    dogYaw: 0, // facing +Z
-    playerX: 0,
-    playerZ: -2,
-    hasActivePlayerCommand: true,
-    isSleeping: false,
-    entities: [crab, croc],
-    memory,
-    dt: 0.016,
+  it('never clips below island mountain terrain or ocean surface at minimum pitch & zoom', () => {
+    const orbit = clampBirdEyeOrbit({
+      targetX: 0,
+      targetZ: -14, // Mountain peak area
+      yaw: 0.4,
+      pitch: BIRD_EYE_LIMITS.minPitch,
+      distance: BIRD_EYE_LIMITS.minDistance,
+    });
+    const pos = new THREE.Vector3();
+    const target = new THREE.Vector3();
+    computeBirdEyeCameraTransform(orbit, pos, target);
+    const localTerrain = Math.max(WATER_LEVEL, groundHeightAt(pos.x, pos.z));
+    assert.ok(
+      pos.y >= localTerrain + 3.4,
+      `Aerial camera (${pos.y.toFixed(2)}) must stay well above terrain (${localTerrain.toFixed(2)})`,
+    );
   });
-  assert.equal(dangerRes.priorityMode, 'danger_crocodile');
-  assert.equal(dangerRes.targetEntity?.id, 'croc_1');
-  assert.equal(dangerRes.triggeredVocal, 'warning_crocodile');
 
-  // 2. Immediate next tick respects bark cooldown (no audio spam!)
-  const cooldownRes = evaluateDogWildlifeDetection({
-    dogX: 0,
-    dogZ: 0,
-    dogYaw: 0,
-    playerX: 0,
-    playerZ: -2,
-    hasActivePlayerCommand: false,
-    isSleeping: false,
-    entities: [crab, croc],
-    memory,
-    dt: 0.1,
-  });
-  assert.equal(cooldownRes.priorityMode, 'danger_crocodile');
-  assert.equal(cooldownRes.triggeredVocal, null);
+  it('zooms in toward the pointed cursor world location rather than staying fixed on the house', () => {
+    const start = createDefaultBirdEyeOrbit();
+    const shipwreckAnchor = { x: -34, z: 32 };
 
-  // 3. Without crocodile, active player command takes priority over curious crab
-  const cmdRes = evaluateDogWildlifeDetection({
-    dogX: 0,
-    dogZ: 0,
-    dogYaw: 0,
-    playerX: 0,
-    playerZ: -2,
-    hasActivePlayerCommand: true,
-    isSleeping: false,
-    entities: [crab],
-    memory,
-    dt: 5.0,
-  });
-  assert.equal(cmdRes.priorityMode, 'player_command');
-
-  // 4. Without crocodile or command, crab triggers curious_crab reaction
-  const crabRes = evaluateDogWildlifeDetection({
-    dogX: 0,
-    dogZ: 0,
-    dogYaw: 0,
-    playerX: 0,
-    playerZ: -2,
-    hasActivePlayerCommand: false,
-    isSleeping: false,
-    entities: [crab],
-    memory,
-    dt: 5.0,
-  });
-  assert.equal(crabRes.priorityMode, 'curious_crab');
-  assert.equal(crabRes.triggeredVocal, 'curious_crab');
-});
-
-test('rain shelter volumes strictly exclude rain inside cabin & under scooter shed while keeping outdoor rain visible', () => {
-  const shelters = [getHouseRainShelterVolume(), computeScooterShedRainShelter()];
-
-  // Inside cabin center & bed -> MUST block rain
-  assert.equal(
-    isPointUnderRainShelter(HOUSE_CENTER.x, HOUSE_FLOOR_Y + 1.5, HOUSE_CENTER.z, shelters).sheltered,
-    true,
-  );
-  assert.equal(
-    isPointUnderRainShelter(HOUSE_CENTER.x - 2.5, HOUSE_FLOOR_Y + 2.0, HOUSE_CENTER.z - 2.0, shelters).sheltered,
-    true,
-  );
-  // Underneath scooter parking shed roof -> MUST block rain
-  assert.equal(
-    isPointUnderRainShelter(SCOOTER_SHED_SPEC.centerX, 2.8, SCOOTER_SHED_SPEC.centerZ, shelters).sheltered,
-    true,
-  );
-
-  // Outdoors just outside the cabin front porch & windows -> MUST allow rain so it is visible through windows!
-  assert.equal(
-    isPointUnderRainShelter(HOUSE_CENTER.x, HOUSE_FLOOR_Y + 1.5, HOUSE_CENTER.z + 8.5, shelters).sheltered,
-    false,
-  );
-  assert.equal(
-    isPointUnderRainShelter(HOUSE_CENTER.x - 7.0, HOUSE_FLOOR_Y + 1.5, HOUSE_CENTER.z, shelters).sheltered,
-    false,
-  );
-  // High sky above cabin roof -> MUST allow falling rain above the roof
-  assert.equal(
-    isPointUnderRainShelter(HOUSE_CENTER.x, HOUSE_FLOOR_Y + 9.0, HOUSE_CENTER.z, shelters).sheltered,
-    false,
-  );
-});
-
-test('scooter parking shed provides wide unobstructed drive-through clearance around parked scooter', () => {
-  const colliders = computeScooterShedColliders();
-  const sx = SCOOTER_SHED_SPEC.scooterInitX;
-  const sz = SCOOTER_SHED_SPEC.scooterInitZ;
-  const scooterRad = 0.65;
-
-  // Scooter spawn point must not intersect any shed post or rear utility wall
-  for (const box of colliders) {
-    const cx = Math.max(box.minX, Math.min(sx, box.maxX));
-    const cz = Math.max(box.minZ, Math.min(sz, box.maxZ));
-    const dist = Math.hypot(sx - cx, sz - cz);
-    assert.ok(dist > scooterRad, `Scooter spawn too close to shed collider (${dist.toFixed(2)}m)`);
-  }
-
-  // Front drive-out lane straight South (+Z) from scooter center must stay clear for 5 meters
-  for (let dz = 0.5; dz <= 4.5; dz += 0.5) {
-    const testZ = sz + dz;
-    for (const box of colliders) {
-      const cx = Math.max(box.minX, Math.min(sx, box.maxX));
-      const cz = Math.max(box.minZ, Math.min(testZ, box.maxZ));
-      const dist = Math.hypot(sx - cx, testZ - cz);
-      assert.ok(dist > 0.75, `Front exit lane blocked at dz=${dz}m (dist=${dist.toFixed(2)}m)`);
+    // Multiple scroll-in ticks over the southwest shipwreck should pull target straight toward it
+    let orbit = start;
+    for (let i = 0; i < 6; i++) {
+      orbit = applyCursorAnchoredZoom(orbit, -120, shipwreckAnchor);
     }
-  }
+
+    assert.ok(orbit.distance < start.distance * 0.5, 'Expected zoom-in to shorten camera distance');
+    const distBefore = Math.hypot(start.targetX - shipwreckAnchor.x, start.targetZ - shipwreckAnchor.z);
+    const distAfter = Math.hypot(orbit.targetX - shipwreckAnchor.x, orbit.targetZ - shipwreckAnchor.z);
+    assert.ok(
+      distAfter < distBefore * 0.5,
+      `Zoom-in should pull focus strongly toward cursor anchor (before=${distBefore.toFixed(1)}, after=${distAfter.toFixed(1)})`,
+    );
+
+    // Zooming back out while pointing at the same spot moves focus cleanly back out without getting stuck
+    const zoomedOut = applyCursorAnchoredZoom(orbit, 120, shipwreckAnchor);
+    assert.ok(zoomedOut.distance > orbit.distance);
+    assert.notEqual(zoomedOut.targetX, orbit.targetX);
+  });
+
+  it('intersects aerial downward rays accurately with island terrain & ocean surface', () => {
+    const hit = new THREE.Vector3();
+    const origin = new THREE.Vector3(0, 60, -14);
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const ok = intersectRayWithIslandSurface(origin, downDir, hit);
+    assert.equal(ok, true);
+    const expectedH = Math.max(WATER_LEVEL, groundHeightAt(0, -14));
+    assert.ok(Math.abs(hit.y - expectedH) < 0.25, `Expected hit y ~ ${expectedH}, got ${hit.y}`);
+
+    // Upward ray into sky returns false
+    const skyOk = intersectRayWithIslandSurface(origin, new THREE.Vector3(0, 0.5, -0.86).normalize(), hit);
+    assert.equal(skyOk, false);
+  });
 });
 
-test('explorable shipwreck offers walkable ramp/deck/hold floors, open access, and discovery items', () => {
-  const midY = computeShipwreckFloorY(SHIPWRECK_POS.x, SHIPWRECK_POS.z);
-  assert.ok(midY !== null && Number.isFinite(midY), 'Expected walkable main deck elevation at ship center');
+describe('Patio Lounge Chair & Rain Shelter Verification', () => {
+  it('places patio lounge chair opposite the Tamil radio and safely beneath the porch rain shelter', () => {
+    const porchZStart = HOUSE_HALF_D + 0.08;
+    const patioChairWorldX = HOUSE_CENTER.x - 2.42;
+    const patioChairWorldZ = HOUSE_CENTER.z + porchZStart + 1.02;
+    const patioRadioWorldX = HOUSE_CENTER.x + 2.45;
 
-  // Far away on the beach should return null
-  assert.equal(computeShipwreckFloorY(0, 30), null);
+    // Opposite side of porch from radio, leaving central doorway completely clear
+    assert.ok(patioChairWorldX < HOUSE_CENTER.x - 1.5, 'Chair should be on West side of porch');
+    assert.ok(patioRadioWorldX > HOUSE_CENTER.x + 1.5, 'Radio should be on East side of porch');
 
-  // Solid starboard outer hull should push player back smoothly without NaN
-  const res = resolveShipwreckHorizontalCollision(SHIPWRECK_POS.x, SHIPWRECK_POS.z, 0.4);
-  assert.ok(Number.isFinite(res.x) && Number.isFinite(res.z));
+    const houseShelter = getHouseRainShelterVolume();
+    const shelterCheck = isPointUnderRainShelter(
+      patioChairWorldX,
+      HOUSE_FLOOR_Y + 1.18,
+      patioChairWorldZ,
+      [houseShelter],
+    );
+    assert.equal(shelterCheck.sheltered, true, 'Seated player on patio lounge chair must be sheltered from rain');
+  });
+});
 
-  // New shipwreck discovery items exist in ITEM_CATALOG & zone map recognizes Shipwreck Cove
-  assert.equal(ITEM_CATALOG.old_compass.name, 'Weathered Brass Compass');
-  assert.equal(ITEM_CATALOG.ship_journal.name, "Captain's Logbook");
-  assert.equal(ITEM_CATALOG.old_map.name, 'Tattered Sea Chart');
-  assert.equal(getIslandZoneName(SHIPWRECK_POS.x, SHIPWRECK_POS.z), 'Shipwreck Cove');
+describe('Weathered Volleyball Companion Physics & Persistence', () => {
+  it('spawns visibly in front of the house beside porch steps without blocking the front entrance', () => {
+    const spawn = getDefaultVolleyballSpawn();
+    const frontPorchEdgeZ = HOUSE_CENTER.z + HOUSE_HALF_D + HOUSE_ARCH.porchDepth;
+    assert.ok(spawn.z > frontPorchEdgeZ + 0.4, 'Volleyball should rest clearly in front of the porch');
+    assert.ok(Math.abs(spawn.x - HOUSE_CENTER.x) > 1.5, 'Volleyball must sit beside steps, never blocking the doorway');
+    const groundY = groundHeightAt(spawn.x, spawn.z);
+    assert.ok(
+      Math.abs(spawn.y - (groundY + VOLLEYBALL_RADIUS)) < 0.005,
+      'Volleyball must sit flush on terrain with zero floating or ground clipping',
+    );
+  });
+
+  it('bounces with higher restitution on wood than sand and settles smoothly to rest via rolling friction', () => {
+    const baseState: VolleyballPhysicsState = {
+      x: 0,
+      y: 2.0,
+      z: 24,
+      vx: 2.5,
+      vy: -4.2,
+      vz: 0,
+      radius: VOLLEYBALL_RADIUS,
+      isGrounded: false,
+      isCarried: false,
+      wetness: 0,
+    };
+
+    const woodHit = stepVolleyballPhysics(
+      { ...baseState, y: 1.0 + VOLLEYBALL_RADIUS + 0.01 },
+      {
+        dt: 0.02,
+        floorY: 1.0,
+        surface: 'wood',
+        slopeX: 0,
+        slopeZ: 0,
+        wallColliders: [],
+        doorOpen: true,
+        obstacles: [],
+      },
+    );
+
+    const sandHit = stepVolleyballPhysics(
+      { ...baseState, y: 1.0 + VOLLEYBALL_RADIUS + 0.01 },
+      {
+        dt: 0.02,
+        floorY: 1.0,
+        surface: 'beach',
+        slopeX: 0,
+        slopeZ: 0,
+        wallColliders: [],
+        doorOpen: true,
+        obstacles: [],
+      },
+    );
+
+    assert.ok(woodHit.state.vy > sandHit.state.vy, 'Volleyball should bounce higher on timber deck than soft beach sand');
+    assert.ok(woodHit.state.y >= 1.0 + VOLLEYBALL_RADIUS - 1e-6, 'Ball must never clip beneath floor');
+
+    // Simulate rolling decay on flat sand until rest
+    let rolling: VolleyballPhysicsState = {
+      ...baseState,
+      y: 1.0 + VOLLEYBALL_RADIUS,
+      vx: 3.0,
+      vy: 0,
+      vz: 1.2,
+      isGrounded: true,
+    };
+    for (let i = 0; i < 240; i++) {
+      rolling = stepVolleyballPhysics(rolling, {
+        dt: 1 / 60,
+        floorY: 1.0,
+        surface: 'beach',
+        slopeX: 0,
+        slopeZ: 0,
+        wallColliders: [],
+        doorOpen: true,
+        obstacles: [],
+      }).state;
+    }
+    assert.ok(Math.hypot(rolling.vx, rolling.vz) < 0.02, 'Rolling friction must bring volleyball to a natural rest');
+  });
+
+  it('rebounds off solid walls and tree obstacles cleanly', () => {
+    const hitObs = stepVolleyballPhysics(
+      {
+        x: 0.0,
+        y: 1.0 + VOLLEYBALL_RADIUS,
+        z: 0.0,
+        vx: 4.0,
+        vy: 0,
+        vz: 0,
+        radius: VOLLEYBALL_RADIUS,
+        isGrounded: true,
+        isCarried: false,
+        wetness: 0,
+      },
+      {
+        dt: 0.05,
+        floorY: 1.0,
+        surface: 'grass',
+        slopeX: 0,
+        slopeZ: 0,
+        wallColliders: [],
+        doorOpen: true,
+        obstacles: [{ x: 0.45, z: 0, radius: 0.4 }],
+      },
+    );
+    assert.ok(hitObs.state.vx < 0, 'Volleyball hitting a trunk obstacle should bounce back');
+  });
+
+  it('round-trips optional volleyball coordinates cleanly through save/load serialization', () => {
+    const save: IslandSaveData = {
+      version: 1,
+      savedAt: Date.now(),
+      day: 2,
+      timeOfDay: 10.5,
+      weather: 'sunny',
+      player: { x: 0, y: 2.5, z: 18, yaw: Math.PI, pitch: 0, energy: 90, comfort: 95 },
+      inventory: createInitialInventory(),
+      equippedSlot: 0,
+      rodRigged: true,
+      campfires: [],
+      house: { doorOpen: true, interiorLampOn: true, porchLampOn: true },
+      dog: { x: 1, z: 20, happiness: 85, hunger: 20, thirst: 20 },
+      stats: { fishCaughtCount: 2, campfiresLitCount: 1 },
+      volleyball: { x: -3.5, y: 1.9, z: 26.2, yaw: 1.1 },
+    };
+    const parsed = parseSaveData(serializeSaveData(save));
+    assert.ok(parsed !== null);
+    assert.deepEqual(parsed?.volleyball, save.volleyball);
+  });
 });

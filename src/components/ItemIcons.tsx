@@ -169,6 +169,116 @@ export function ItemSvgIcon({ id, className = 'w-6 h-6' }: { id: ItemId; classNa
           <path d="M11.5 10.5L13.5 12.5M13.5 10.5L11.5 12.5" stroke="#a63628" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       );
+    case 'raw_crab':
+    case 'cooked_crab': {
+      const isRoasted = id === 'cooked_crab';
+      const shellFill = isRoasted ? '#e35122' : '#c65031';
+      const legStroke = isRoasted ? '#9c2d12' : '#85301a';
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          {/* Pincers */}
+          <path
+            d="M7.5 11C5.2 9.5 4.8 7 6.8 5.8C7.6 5.4 8.5 6.3 8 7.5C7.6 8.2 8.8 8.8 9.2 9.8"
+            stroke="#2a120a"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+          />
+          <path
+            d="M7.5 11C5.2 9.5 4.8 7 6.8 5.8C7.6 5.4 8.5 6.3 8 7.5C7.6 8.2 8.8 8.8 9.2 9.8"
+            stroke={shellFill}
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+          <path
+            d="M16.5 11C18.8 9.5 19.2 7 17.2 5.8C16.4 5.4 15.5 6.3 16 7.5C16.4 8.2 15.2 8.8 14.8 9.8"
+            stroke="#2a120a"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+          />
+          <path
+            d="M16.5 11C18.8 9.5 19.2 7 17.2 5.8C16.4 5.4 15.5 6.3 16 7.5C16.4 8.2 15.2 8.8 14.8 9.8"
+            stroke={shellFill}
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+          {/* 6 Legs */}
+          <path
+            d="M7 13.5L3.6 14.2M7.4 15.6L4.2 17.2M8.8 17.2L6.4 19.4M17 13.5L20.4 14.2M16.6 15.6L19.8 17.2M15.2 17.2L17.6 19.4"
+            stroke={legStroke}
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+          {/* Carapace */}
+          <ellipse cx="12" cy="14" rx="5.6" ry="4.1" fill={shellFill} stroke="#2a120a" strokeWidth="1.5" />
+          {/* Eyes */}
+          <circle cx="9.9" cy="11.1" r="1.0" fill="#18120e" />
+          <circle cx="14.1" cy="11.1" r="1.0" fill="#18120e" />
+          {/* Roasted grill marks / warm sheen */}
+          {isRoasted ? (
+            <path d="M9.6 13.4L14.4 13.4M10.2 15.4L13.8 15.4" stroke="#611e09" strokeWidth="1.2" strokeLinecap="round" />
+          ) : (
+            <path d="M9.5 12.8C11 12.1 13 12.1 14.5 12.8" stroke="#e99173" strokeWidth="1.1" strokeLinecap="round" />
+          )}
+        </svg>
+      );
+    }
+    case 'tomato':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <circle cx="12" cy="13.5" r="6.4" fill="#d93d2b" stroke="#36100a" strokeWidth="1.5" />
+          <path d="M12 7.2V4.5M9.5 7.8L12 8.8L14.5 7.8M10.4 6.4L12 8.4L13.6 6.4" stroke="#3f8f3b" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M8.8 11.4C9.4 10.2 10.4 9.7 11.4 9.6" stroke="#f79a88" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
+    case 'carrot':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path d="M15.5 8.5L18.5 5.5M14.2 7.5L15.6 4.2M16.5 9.8L19.8 8.4" stroke="#45943c" strokeWidth="1.7" strokeLinecap="round" />
+          <path d="M14.8 8.2L5.5 18.8C5.1 19.3 5.7 19.9 6.2 19.5L16.5 10.4C17.4 9.5 15.8 7.3 14.8 8.2Z" fill="#eb7d26" stroke="#381b07" strokeWidth="1.4" strokeLinejoin="round" />
+          <path d="M10.5 13L12.1 14.4M8.5 15.2L9.8 16.3" stroke="#b54f12" strokeWidth="1.1" strokeLinecap="round" />
+        </svg>
+      );
+    case 'sweet_corn':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <ellipse cx="12" cy="11.5" rx="3.8" ry="6.6" transform="rotate(20 12 11.5)" fill="#ebb834" stroke="#3d2906" strokeWidth="1.4" />
+          <path d="M7.5 13.5C7 17 8.5 19.5 11.5 19.8C10 17.5 9.5 15.5 9.5 13.5" fill="#4f943c" stroke="#1c3815" strokeWidth="1.3" strokeLinejoin="round" />
+          <path d="M15.5 14.2C14.8 17.5 13 19.5 10.5 19.8C12 17.8 13.2 16 14 14" fill="#3f7d30" stroke="#1c3815" strokeWidth="1.3" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'pineapple':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path d="M12 8L9 4M12 8L12 3.5M12 8L15 4M11 8.5L7.5 6.2M13 8.5L16.5 6.2" stroke="#45943c" strokeWidth="1.7" strokeLinecap="round" />
+          <ellipse cx="12" cy="14.2" rx="5.1" ry="6" fill="#e6a828" stroke="#3b2607" strokeWidth="1.5" />
+          <path d="M8.5 12L15.5 16.4M8.5 16.4L15.5 12" stroke="#a66912" strokeWidth="1.1" strokeLinecap="round" />
+        </svg>
+      );
+    case 'mango':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path d="M14.5 6.5C17.8 7.5 18.8 12 16.5 15.8C14.2 19.4 9.5 19.8 7.4 17.6C5.6 15.8 6.4 12.2 8.8 9.2C10.5 7 12.6 6 14.5 6.5Z" fill="#f28b30" stroke="#3b1b06" strokeWidth="1.5" />
+          <path d="M14.2 6.4L15.4 4.2M14.8 5.2L17.6 5.6" stroke="#3f8c39" strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M10.4 10.4C11.6 9 13 8.4 14.2 8.6" stroke="#ffd27d" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
+    case 'fresh_egg':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path d="M12 4.5C15.5 4.5 17.8 10.2 17.8 14.2C17.8 17.8 15.2 19.8 12 19.8C8.8 19.8 6.2 17.8 6.2 14.2C6.2 10.2 8.5 4.5 12 4.5Z" fill="#e5c8a2" stroke="#3b2816" strokeWidth="1.5" />
+          <circle cx="10.2" cy="11.5" r="0.8" fill="#a88156" />
+          <circle cx="14.2" cy="14.8" r="0.9" fill="#a88156" />
+          <circle cx="11.6" cy="16.4" r="0.7" fill="#a88156" />
+        </svg>
+      );
+    case 'goat_milk':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path d="M9.5 5H14.5V7.5L16.5 10.2V18.5C16.5 19.3 15.8 20 15 20H9C8.2 20 7.5 19.3 7.5 18.5V10.2L9.5 7.5V5Z" fill="#f5f1e6" stroke="#2c2a26" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M8.5 13H15.5V16.8H8.5V13Z" fill="#7ec9d1" opacity="0.55" />
+          <path d="M9 5H15" stroke="#a67549" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      );
     default: {
       // Fish icon (raw vs cooked color tone!)
       const isCooked = id.startsWith('cooked_');

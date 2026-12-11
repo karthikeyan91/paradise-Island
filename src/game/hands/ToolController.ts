@@ -442,7 +442,55 @@ export function createToolController(
   heldFish.group.visible = false;
   rightToolRoot.add(heldFish.group);
 
-  // --- 7. ROASTING STICK WITH SKEWERED FISH ---
+  // --- 6B. HELD / SKEWERED BEACH CRAB VISUAL ---
+  const createCrabVisual = () => {
+    const cg = new THREE.Group();
+    const cMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xc84b2c,
+        roughness: 0.42,
+        metalness: 0.06,
+      }),
+    );
+    const shell = new THREE.Mesh(track(new THREE.SphereGeometry(0.062, 12, 8)), cMat);
+    shell.scale.set(1.24, 0.44, 0.92);
+    cg.add(shell);
+    const legGeo = track(new THREE.BoxGeometry(0.072, 0.011, 0.012));
+    for (let li = 0; li < 3; li++) {
+      const lz = 0.02 - li * 0.028;
+      const legL = new THREE.Mesh(legGeo, cMat);
+      legL.position.set(-0.082, -0.012, lz);
+      legL.rotation.z = 0.34;
+      const legR = new THREE.Mesh(legGeo, cMat);
+      legR.position.set(0.082, -0.012, lz);
+      legR.rotation.z = -0.34;
+      cg.add(legL, legR);
+    }
+    const clawGeo = track(new THREE.ConeGeometry(0.017, 0.048, 6));
+    for (const side of [-1, 1]) {
+      const claw = new THREE.Mesh(clawGeo, cMat);
+      claw.rotation.x = -Math.PI * 0.5;
+      claw.rotation.z = -side * 0.35;
+      claw.position.set(side * 0.068, 0.006, -0.064);
+      cg.add(claw);
+    }
+    const eyeMat = track(new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 }));
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(track(new THREE.SphereGeometry(0.0085, 6, 6)), eyeMat);
+      eye.position.set(side * 0.025, 0.022, -0.048);
+      cg.add(eye);
+    }
+    return { group: cg, mat: cMat };
+  };
+
+  const heldCrab = createCrabVisual();
+  heldCrab.group.scale.setScalar(0.76);
+  heldCrab.group.position.set(-0.014, 0.024, -0.022);
+  heldCrab.group.rotation.set(0.18, 0.12, 0.76);
+  heldCrab.group.visible = false;
+  rightToolRoot.add(heldCrab.group);
+
+  // --- 7. ROASTING STICK WITH SKEWERED FISH OR CRAB ---
   const roastStickGroup = new THREE.Group();
   const skewerRod = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0075, 0.0115, 0.86, 8)), woodMat);
   skewerRod.rotation.x = Math.PI / 2;
@@ -453,6 +501,11 @@ export function createToolController(
   roastFish.group.rotation.y = Math.PI / 2;
   roastFish.group.visible = false;
   roastStickGroup.add(roastFish.group);
+  const roastCrab = createCrabVisual();
+  roastCrab.group.position.set(0, 0, -0.68);
+  roastCrab.group.scale.setScalar(1.12);
+  roastCrab.group.visible = false;
+  roastStickGroup.add(roastCrab.group);
   roastStickGroup.visible = false;
   rightToolRoot.add(roastStickGroup);
 
@@ -490,6 +543,7 @@ export function createToolController(
 
   const _rawColor = new THREE.Color();
   const _cookedColor = new THREE.Color(0xb86d32);
+  const _cookedCrabColor = new THREE.Color(0xe0481e);
   const _localSupport = new THREE.Vector3();
 
   const hideAll = () => {
@@ -500,6 +554,7 @@ export function createToolController(
     rodGroup.visible = false;
     fetchStickGroup.visible = false;
     heldFish.group.visible = false;
+    heldCrab.group.visible = false;
     roastStickGroup.visible = false;
     heldCoconut.visible = false;
     heldStone.visible = false;
@@ -549,14 +604,26 @@ export function createToolController(
       activeToolObj = fetchStickGroup;
     } else if (itemId === 'roasting_stick') {
       roastStickGroup.visible = true;
-      roastFish.group.visible = Boolean(roastingFishId);
+      const isCrab = roastingFishId === 'raw_crab';
+      roastFish.group.visible = Boolean(roastingFishId) && !isCrab;
+      roastCrab.group.visible = isCrab;
       if (roastingFishId) {
         const def = ITEM_CATALOG[roastingFishId];
         _rawColor.setHex(def.fishColor ?? 0xd95d4a);
-        roastFish.mat.color.copy(_rawColor).lerp(_cookedColor, roastProgress);
-        roastFish.mat.roughness = 0.3 + roastProgress * 0.5;
+        if (isCrab) {
+          roastCrab.mat.color.copy(_rawColor).lerp(_cookedCrabColor, roastProgress);
+          roastCrab.mat.roughness = 0.4 + roastProgress * 0.42;
+        } else {
+          roastFish.mat.color.copy(_rawColor).lerp(_cookedColor, roastProgress);
+          roastFish.mat.roughness = 0.3 + roastProgress * 0.5;
+        }
       }
       activeToolObj = roastStickGroup;
+    } else if (itemId === 'raw_crab' || itemId === 'cooked_crab') {
+      heldCrab.group.visible = true;
+      heldCrab.mat.color.setHex(itemId === 'cooked_crab' ? 0xe0481e : 0xc84b2c);
+      heldCrab.mat.roughness = itemId === 'cooked_crab' ? 0.72 : 0.4;
+      activeToolObj = heldCrab.group;
     } else if (itemId === 'coconut') {
       heldCoconut.visible = true;
       activeToolObj = heldCoconut;
