@@ -20,6 +20,8 @@ import {
   SkipForward,
   Search,
   Loader2,
+  Gamepad2,
+  Zap,
 } from 'lucide-react';
 import { CRAFT_RECIPES, ITEM_CATALOG, canCraftRecipe, getItemCount, isEdibleFood } from '../game/gameLogic';
 import type { IslandEngineApi } from '../game/IslandEngine';
@@ -42,12 +44,18 @@ function formatDogActivity(behavior: HudSnapshot['dogBehavior']): string {
       return 'Walking with you';
     case 'SIT_CAMPFIRE':
       return 'Resting by fire';
+    case 'LIE_DOWN':
+      return 'Lying down nearby';
     case 'SLEEP_HOUSE':
-      return 'Napping on porch';
+      return 'Sleeping on porch';
     case 'DRINK_WATER':
       return 'Drinking freshwater';
+    case 'EAT_FOOD':
+      return 'Eating treat';
+    case 'SNIFF':
+      return 'Sniffing around';
     case 'PLAY_ROAM':
-      return 'Exploring beach';
+      return 'Exploring nearby';
     case 'FETCH':
       return 'Chasing stick';
     case 'GREET_PET':
@@ -115,11 +123,15 @@ export function GameHud({ hud, api }: GameHudProps) {
         </div>
 
         {/* Single clean flat control hint line in bottom safe margin */}
-        <div className="flex items-center justify-between text-xs text-[#ece3d2] hud-text-shadow">
+        <div className="flex items-center justify-between text-xs text-[#ece3d2] hud-text-shadow gap-4">
           <span>
-            WASD Move · Mouse Look · Shift Run · Space Jump · E Interact · I Inventory · R Radio · F Equip · C Call Dog · Esc Pause
+            {hud.gamepadConnected
+              ? `${hud.gamepadName || 'PS5 DualSense'} · L-Stick Move · R-Stick Look · □ Interact · ✕ Jump · △ Pouch · R2 Action · L1/R1 Gear`
+              : 'WASD Move · Mouse Look · Shift Run · Space Jump · E Interact · I Pouch · R Radio · C Call Dog · PS5 DualSense Supported'}
           </span>
-          <span className="hidden sm:inline opacity-80">Press Enter or Space to wake up</span>
+          <span className="hidden sm:inline opacity-80 whitespace-nowrap">
+            {hud.gamepadConnected ? 'Press ✕ to wake up' : 'Press Enter or Space to wake up'}
+          </span>
         </div>
       </div>
     );
@@ -205,6 +217,14 @@ export function GameHud({ hud, api }: GameHudProps) {
             <Radio className="w-3.5 h-3.5 text-[#f0ae53] shrink-0" />
             <span className="truncate font-medium">{hud.radio.currentStation.name}</span>
           </button>
+        )}
+
+        {/* Active PS5 DualSense Controller Badge */}
+        {hud.gamepadConnected && (
+          <div className="bg-[#0e1a21cc] border border-[#7ec9d1]/30 rounded-lg px-3 py-1.5 flex items-center gap-2 text-xs text-[#d6edf0]">
+            <Gamepad2 className="w-3.5 h-3.5 text-[#7ec9d1] shrink-0" />
+            <span className="font-medium truncate">{hud.gamepadName || 'PS5 DualSense'}</span>
+          </div>
         )}
       </div>
 
@@ -313,7 +333,11 @@ export function GameHud({ hud, api }: GameHudProps) {
             <div className="mt-4 bg-[#0d1920e6] border border-[#e4c288]/30 rounded-lg px-3.5 py-2 text-center shadow-lg">
               <div className="flex items-center justify-center gap-2 text-xs font-medium text-[#faf3e6] whitespace-nowrap">
                 <span className="font-mono-tabular px-1.5 py-0.5 rounded bg-[#d98c3e] text-[#17110a] font-bold text-[11px]">
-                  {hud.prompt.key}
+                  {hud.gamepadConnected && hud.prompt.key === 'E'
+                    ? '□'
+                    : hud.gamepadConnected && hud.prompt.key === 'LMB'
+                      ? 'R2'
+                      : hud.prompt.key}
                 </span>
                 <span>{hud.prompt.label}</span>
               </div>
@@ -368,14 +392,62 @@ export function GameHud({ hud, api }: GameHudProps) {
       )}
 
       {/* Subtle Pointer-Lock Click Hint when unlocked & playing (cleanly separated above hotbar) */}
-      {hud.phase === 'playing' && !hud.pointerLocked && !hud.inventoryOpen && !hud.radioOpen && (
+      {hud.phase === 'playing' && !hud.pointerLocked && !hud.inventoryOpen && !hud.radioOpen && !hud.isRidingScooter && !hud.gamepadConnected && (
         <div className="fixed bottom-28 left-1/2 -translate-x-1/2 text-xs text-[#efe5d4] hud-text-shadow whitespace-nowrap">
           Click view to look around · Right-click ground to build campfire · Press R for Patio Radio · Press I for Pouch
         </div>
       )}
 
+      {/* Solar Mini Scooter Dashboard Strip when Riding */}
+      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && hud.isRidingScooter && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+          <div className="bg-[#0d181feb] border border-[#7ec9d1]/35 rounded-xl px-5 py-2.5 shadow-xl flex items-center gap-5">
+            <div className="flex items-baseline gap-1.5">
+              <span className="font-mono-tabular text-2xl font-bold text-[#faf3e6] leading-none">
+                {hud.scooterSpeedKmh}
+              </span>
+              <span className="text-[11px] text-[#9eb8c2] uppercase tracking-wider">km/h</span>
+            </div>
+
+            <div className="h-7 w-px bg-white/12" />
+
+            <div className="min-w-[148px]">
+              <div className="flex items-center justify-between text-[11px] text-[#d6e4e8] mb-1">
+                <span className="flex items-center gap-1">
+                  {hud.scooterCharging ? (
+                    <Sun className="w-3.5 h-3.5 text-[#f2be6b]" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5 text-[#66db93]" />
+                  )}
+                  <span>{hud.scooterCharging ? 'Solar Trickle' : 'Solar Charge'}</span>
+                </span>
+                <span className="font-mono-tabular font-semibold">{hud.scooterBattery}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-black/50 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-150 ${
+                    hud.scooterBattery > 30
+                      ? 'bg-[#52e088]'
+                      : hud.scooterBattery > 12
+                        ? 'bg-[#f0b44c]'
+                        : 'bg-[#e35b4b]'
+                  }`}
+                  style={{ width: `${hud.scooterBattery}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="text-xs text-[#f0e7d6] hud-text-shadow whitespace-nowrap">
+            {hud.gamepadConnected
+              ? 'R2 Accelerate · L2 Reverse · Left Stick Steer · Right Stick Look · ○ or □ Dismount'
+              : 'W/S Drive · A/D Steer · Mouse Look · E Dismount'}
+          </div>
+        </div>
+      )}
+
       {/* Unified Bottom Hotbar Strip (Compact, world-matched, pointer-events-auto) */}
-      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && (
+      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.isRidingScooter && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto">
           {equippedDef && (
             <div className="text-xs text-[#f5ecdc] hud-text-shadow flex items-center gap-2">

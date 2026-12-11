@@ -21,12 +21,15 @@ import {
   startCookingOnCampfire,
   stepCookingProgress,
   chooseNextDogBehavior,
+  resolveDogObstacles,
   getTimePeriod,
   formatTimeOfDay,
   getWeatherProfile,
   serializeSaveData,
   parseSaveData,
 } from './gameLogic';
+import { applyStickDeadzone, formatControllerLabel, isDualSenseId } from './dualSenseController';
+import { computeSolarChargeRate } from './solarScooter';
 import type { CampfireData, DogStateData, IslandSaveData } from './types';
 
 test('terrain heightfield places mountain behind house, beach in front, and ocean beyond island', () => {
@@ -178,6 +181,45 @@ test('dog AI reacts to fetch, call, campfire, night sleep, and thirst', () => {
     }),
     'DRINK_WATER',
   );
+
+  assert.equal(
+    chooseNextDogBehavior({
+      dog: baseDog,
+      playerPos: { x: 0, z: 22 },
+      litCampfire: null,
+      timeOfDay: 14,
+      hasActiveFetchTarget: false,
+      playerCalled: false,
+      randVal: 0.2,
+      playerIsSeated: true,
+    }),
+    'LIE_DOWN',
+  );
+
+  assert.equal(
+    chooseNextDogBehavior({
+      dog: baseDog,
+      playerPos: { x: 0, z: 22 },
+      litCampfire: null,
+      timeOfDay: 14,
+      hasActiveFetchTarget: false,
+      playerCalled: false,
+      randVal: 0.15,
+      playerIdleTime: 6.0,
+    }),
+    'SNIFF',
+  );
+
+  // Obstacle avoidance pushes dog smoothly outside tree trunks and closed walls
+  const pushed = resolveDogObstacles(
+    5.1,
+    10.0,
+    0.42,
+    [{ x: 5.0, z: 10.0, radius: 0.5 }],
+    [{ minX: 0, maxX: 2, minZ: 0, maxZ: 2 }],
+    false,
+  );
+  assert.ok(Math.hypot(pushed.x - 5.0, pushed.z - 10.0) >= 0.91);
 });
 
 test('day/night periods, clock formatting, weather profiles, and save round-trip work', () => {
@@ -211,4 +253,27 @@ test('day/night periods, clock formatting, weather profiles, and save round-trip
   const restored = parseSaveData(serializeSaveData(sampleSave));
   assert.deepEqual(restored, sampleSave);
   assert.equal(parseSaveData('invalid-json'), null);
+});
+
+test('far mountain leaves a wide flat meadow gap behind the house', () => {
+  const gapDist = HOUSE_CENTER.z - MOUNTAIN_CENTER.z;
+  assert.ok(gapDist >= 80, `Expected mountain >= 80m behind house, got ${gapDist}`);
+  const midBackyardH = groundHeightAt(0, -18);
+  assert.ok(midBackyardH < 4.5, `Expected gentle meadow behind house at z=-18, got ${midBackyardH}`);
+});
+
+test('DualSense deadzone, controller identification, and solar scooter charging math behave accurately', () => {
+  assert.deepEqual(applyStickDeadzone(0.05, -0.05), { x: 0, y: 0 });
+  const fullRight = applyStickDeadzone(1, 0);
+  assert.ok(Math.abs(fullRight.x - 1) < 0.001 && Math.abs(fullRight.y) < 0.001);
+  assert.equal(isDualSenseId('Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'), true);
+  assert.equal(formatControllerLabel('DualSense Wireless Controller (054c:0ce6)'), 'PS5 DualSense');
+
+  const dockNoon = computeSolarChargeRate(12.25, 'sunny', true);
+  const sunNoon = computeSolarChargeRate(12.25, 'sunny', false);
+  const rainNoon = computeSolarChargeRate(12.25, 'rain', true);
+  const midnight = computeSolarChargeRate(23.0, 'sunny', true);
+  assert.ok(dockNoon > sunNoon * 2.5, 'Solar dock should charge significantly faster than onboard mini panel');
+  assert.ok(sunNoon > rainNoon && rainNoon > 0);
+  assert.equal(midnight, 0, 'No solar charging at midnight');
 });

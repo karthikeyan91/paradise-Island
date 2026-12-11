@@ -44,6 +44,13 @@ function createInitialHud(): HudSnapshot {
       activeCategory: 'tamil',
       error: null,
     },
+    gamepadConnected: false,
+    gamepadName: null,
+    isRidingScooter: false,
+    scooterSpeedKmh: 0,
+    scooterBattery: 88,
+    scooterCharging: true,
+    scooterAtDock: true,
     playerHeadingDeg: 180,
     hasSavedGame: false,
   };

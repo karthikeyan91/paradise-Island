@@ -50,57 +50,192 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Texture
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
   const all: THREE.Texture[] = [];
 
-  // 1. Warm Cedar Wood Planks (Albedo + Bump)
-  const [woodC, woodCtx] = makeCanvas(512, 512);
-  const [woodBC, woodBCtx] = makeCanvas(512, 512);
-  woodCtx.fillStyle = '#8b5e3b';
-  woodCtx.fillRect(0, 0, 512, 512);
+  // 1. Realistic Weathered Coastal Cedar Wood Planks with Hairline Cracks, Chips & Minute Damages (1024x1024 Albedo + Bump)
+  const [woodC, woodCtx] = makeCanvas(1024, 1024);
+  const [woodBC, woodBCtx] = makeCanvas(1024, 1024);
+  woodCtx.fillStyle = '#7e5535';
+  woodCtx.fillRect(0, 0, 1024, 1024);
   woodBCtx.fillStyle = '#808080';
-  woodBCtx.fillRect(0, 0, 512, 512);
+  woodBCtx.fillRect(0, 0, 1024, 1024);
 
-  const plankCount = 8;
-  const plankH = 512 / plankCount;
+  let wSeed = 7731;
+  const wRng = () => {
+    wSeed = (wSeed * 16807) % 2147483647;
+    return (wSeed - 1) / 2147483646;
+  };
+
+  const plankCount = 10;
+  const plankH = 1024 / plankCount;
   for (let p = 0; p < plankCount; p++) {
     const y0 = p * plankH;
-    const tone = ((p * 37) % 19) - 9;
-    woodCtx.fillStyle = `rgb(${138 + tone}, ${93 + Math.round(tone * 0.7)}, ${58 + Math.round(tone * 0.5)})`;
-    woodCtx.fillRect(0, y0, 512, plankH - 2);
+    const tone = Math.round((wRng() - 0.5) * 34);
+    const sunBleach = wRng() * 14; // Subtle coastal salt-air sun bleaching
+    const baseR = Math.min(200, Math.max(84, 134 + tone + sunBleach * 0.6));
+    const baseG = Math.min(165, Math.max(58, 92 + Math.round(tone * 0.72) + sunBleach * 0.55));
+    const baseB = Math.min(130, Math.max(36, 59 + Math.round(tone * 0.52) + sunBleach * 0.5));
 
-    // Fine wood grain fibers
-    for (let i = 0; i < 65; i++) {
-      const gy = y0 + (i / 65) * (plankH - 3);
-      const alpha = 0.06 + ((i * 17 + p * 11) % 10) * 0.012;
-      woodCtx.strokeStyle = i % 2 === 0 ? `rgba(52, 30, 14, ${alpha})` : `rgba(198, 152, 102, ${alpha * 0.8})`;
-      woodCtx.lineWidth = 1 + (i % 2);
+    // Base plank gradient (slightly weathered / darker near lower drip edge)
+    const grad = woodCtx.createLinearGradient(0, y0, 0, y0 + plankH);
+    grad.addColorStop(0, `rgb(${Math.round(baseR + 8)}, ${Math.round(baseG + 6)}, ${Math.round(baseB + 4)})`);
+    grad.addColorStop(0.75, `rgb(${Math.round(baseR)}, ${Math.round(baseG)}, ${Math.round(baseB)})`);
+    grad.addColorStop(1, `rgb(${Math.round(baseR - 18)}, ${Math.round(baseG - 14)}, ${Math.round(baseB - 10)})`);
+    woodCtx.fillStyle = grad;
+    woodCtx.fillRect(0, y0, 1024, plankH - 3);
+
+    // Subtle salt-air horizontal sun-bleached streaks & rain-weathering blotches
+    for (let b = 0; b < 5; b++) {
+      const bx = wRng() * 960;
+      const bw = 90 + wRng() * 220;
+      const by = y0 + wRng() * (plankH - 18);
+      woodCtx.fillStyle = b % 2 === 0 ? 'rgba(182, 162, 136, 0.11)' : 'rgba(54, 34, 18, 0.12)';
+      woodCtx.fillRect(bx, by, bw, 8 + wRng() * 20);
+    }
+
+    // Fine organic wood grain fibers with knot deflection
+    const kx = 120 + ((p * 263 + 117) % 780);
+    const ky = y0 + plankH * (0.34 + (p % 3) * 0.15);
+    for (let i = 0; i < 92; i++) {
+      const gy = y0 + (i / 92) * (plankH - 4);
+      const alpha = 0.065 + wRng() * 0.13;
+      woodCtx.strokeStyle =
+        i % 3 === 0 ? `rgba(42, 23, 11, ${alpha})` : i % 3 === 1 ? `rgba(196, 152, 104, ${alpha * 0.72})` : `rgba(74, 44, 22, ${alpha * 0.85})`;
+      woodCtx.lineWidth = 0.8 + (i % 3) * 0.65;
       woodCtx.beginPath();
-      woodCtx.moveTo(0, gy);
-      for (let x = 0; x <= 512; x += 32) {
-        const wave = Math.sin(x * 0.025 + p * 1.9 + i * 0.3) * 2.2;
-        woodCtx.lineTo(x, gy + wave);
+      woodBCtx.strokeStyle = i % 2 === 0 ? 'rgba(92,92,92,0.34)' : 'rgba(168,168,168,0.28)';
+      woodBCtx.lineWidth = 1.1;
+      woodBCtx.beginPath();
+      for (let x = 0; x <= 1024; x += 24) {
+        const dxK = x - kx;
+        const dyK = gy - ky;
+        const distK = Math.hypot(dxK * 0.45, dyK);
+        const knotPush = distK < 44 ? Math.sign(dyK || 1) * (1 - distK / 44) * 11 : 0;
+        const wave = Math.sin(x * 0.014 + p * 2.1 + i * 0.27) * 2.8 + knotPush;
+        if (x === 0) {
+          woodCtx.moveTo(x, gy + wave);
+          woodBCtx.moveTo(x, gy + wave);
+        } else {
+          woodCtx.lineTo(x, gy + wave);
+          woodBCtx.lineTo(x, gy + wave);
+        }
       }
       woodCtx.stroke();
-
-      woodBCtx.strokeStyle = i % 2 === 0 ? 'rgba(95,95,95,0.28)' : 'rgba(165,165,165,0.25)';
-      woodBCtx.lineWidth = 1;
-      woodBCtx.beginPath();
-      woodBCtx.moveTo(0, gy);
-      woodBCtx.lineTo(512, gy);
       woodBCtx.stroke();
     }
 
-    // Plank dark seam
-    woodCtx.fillStyle = 'rgba(34, 19, 10, 0.78)';
-    woodCtx.fillRect(0, y0 + plankH - 2.5, 512, 2.5);
-    woodBCtx.fillStyle = '#242424';
-    woodBCtx.fillRect(0, y0 + plankH - 3, 512, 3);
-
-    // Subtle knot
-    const kx = ((p * 173 + 91) % 420) + 46;
-    const ky = y0 + plankH * 0.5;
-    woodCtx.fillStyle = 'rgba(62, 36, 18, 0.45)';
+    // Realistic wood knot with dark cracked core + recessed bump
+    woodCtx.fillStyle = 'rgba(48, 26, 13, 0.78)';
     woodCtx.beginPath();
-    woodCtx.ellipse(kx, ky, 9, 4, 0.1, 0, Math.PI * 2);
+    woodCtx.ellipse(kx, ky, 15, 7, 0.08, 0, Math.PI * 2);
     woodCtx.fill();
+    woodCtx.strokeStyle = 'rgba(26, 14, 7, 0.85)';
+    woodCtx.lineWidth = 1.6;
+    woodCtx.stroke();
+    woodBCtx.fillStyle = '#3c3c3c';
+    woodBCtx.beginPath();
+    woodBCtx.ellipse(kx, ky, 14, 6.5, 0.08, 0, Math.PI * 2);
+    woodBCtx.fill();
+
+    // Vertical staggered plank butt-joint + rusted iron nail heads with vertical weathering drips
+    const jointX = 110 + ((p * 337 + 83) % 810);
+    woodCtx.fillStyle = 'rgba(26, 14, 7, 0.85)';
+    woodCtx.fillRect(jointX, y0, 3.2, plankH - 2);
+    woodBCtx.fillStyle = '#181818';
+    woodBCtx.fillRect(jointX - 0.5, y0, 4, plankH - 2);
+    for (const nx of [jointX - 16, jointX + 19]) {
+      for (const ny of [y0 + plankH * 0.26, y0 + plankH * 0.72]) {
+        // Subtle rust/tannin vertical drip under nail
+        woodCtx.fillStyle = 'rgba(46, 26, 14, 0.34)';
+        woodCtx.fillRect(nx - 2.5, ny + 3, 5, 16);
+        woodCtx.fillStyle = '#2b2522';
+        woodCtx.beginPath();
+        woodCtx.arc(nx, ny, 3.4, 0, Math.PI * 2);
+        woodCtx.fill();
+        woodBCtx.fillStyle = '#303030';
+        woodBCtx.beginPath();
+        woodBCtx.arc(nx, ny, 3.8, 0, Math.PI * 2);
+        woodBCtx.fill();
+      }
+    }
+
+    // Minute Wood Damages: Hairline grain splits / cracks (2-3 per plank)
+    const crackCount = 2 + (p % 2);
+    for (let c = 0; c < crackCount; c++) {
+      let cx = 30 + wRng() * 840;
+      let cy = y0 + 10 + wRng() * (plankH - 22);
+      const len = 36 + wRng() * 115;
+      const steps = 6;
+      woodCtx.strokeStyle = 'rgba(24, 13, 6, 0.86)';
+      woodCtx.lineWidth = 1.4 + wRng() * 1.3;
+      woodCtx.beginPath();
+      woodCtx.moveTo(cx, cy);
+      woodBCtx.strokeStyle = '#121212';
+      woodBCtx.lineWidth = 2.2;
+      woodBCtx.beginPath();
+      woodBCtx.moveTo(cx, cy);
+      for (let s = 1; s <= steps; s++) {
+        cx += len / steps;
+        cy += (wRng() - 0.5) * 4.5;
+        woodCtx.lineTo(cx, cy);
+        woodBCtx.lineTo(cx, cy);
+      }
+      woodCtx.stroke();
+      woodBCtx.stroke();
+      // Subtle lighter splinter edge right beside the split
+      woodCtx.strokeStyle = 'rgba(204, 166, 120, 0.28)';
+      woodCtx.lineWidth = 0.9;
+      woodCtx.beginPath();
+      woodCtx.moveTo(cx - len, cy - 1.8);
+      woodCtx.lineTo(cx, cy - 1.5);
+      woodCtx.stroke();
+    }
+
+    // Minute Wood Damages: Chipped / splintered plank edge notches & tiny tool gouges
+    for (let ch = 0; ch < 3; ch++) {
+      const chipX = 40 + wRng() * 940;
+      const chipY = ch % 2 === 0 ? y0 + plankH - 5 : y0 + 2;
+      const chipW = 8 + wRng() * 20;
+      const chipH = 3.5 + wRng() * 6.5;
+      woodCtx.fillStyle = 'rgba(30, 17, 9, 0.82)';
+      woodCtx.beginPath();
+      woodCtx.moveTo(chipX, chipY);
+      woodCtx.lineTo(chipX + chipW * 0.45, chipY + (ch % 2 === 0 ? -chipH : chipH));
+      woodCtx.lineTo(chipX + chipW, chipY);
+      woodCtx.closePath();
+      woodCtx.fill();
+      woodBCtx.fillStyle = '#161616';
+      woodBCtx.beginPath();
+      woodBCtx.moveTo(chipX, chipY);
+      woodBCtx.lineTo(chipX + chipW * 0.45, chipY + (ch % 2 === 0 ? -chipH : chipH));
+      woodBCtx.lineTo(chipX + chipW, chipY);
+      woodBCtx.closePath();
+      woodBCtx.fill();
+    }
+
+    // Tiny surface scratches & weathered gouges
+    for (let g = 0; g < 6; g++) {
+      const gx = wRng() * 980;
+      const gy = y0 + 12 + wRng() * (plankH - 24);
+      const gl = 10 + wRng() * 24;
+      const ga = (wRng() - 0.5) * 0.4;
+      woodCtx.strokeStyle = g % 2 === 0 ? 'rgba(38, 22, 11, 0.55)' : 'rgba(188, 152, 110, 0.36)';
+      woodCtx.lineWidth = 1.2;
+      woodCtx.beginPath();
+      woodCtx.moveTo(gx, gy);
+      woodCtx.lineTo(gx + Math.cos(ga) * gl, gy + Math.sin(ga) * gl);
+      woodCtx.stroke();
+      woodBCtx.strokeStyle = '#383838';
+      woodBCtx.lineWidth = 1.4;
+      woodBCtx.beginPath();
+      woodBCtx.moveTo(gx, gy);
+      woodBCtx.lineTo(gx + Math.cos(ga) * gl, gy + Math.sin(ga) * gl);
+      woodBCtx.stroke();
+    }
+
+    // Deep weathered horizontal plank gap seam
+    woodCtx.fillStyle = 'rgba(24, 13, 6, 0.88)';
+    woodCtx.fillRect(0, y0 + plankH - 3.6, 1024, 3.6);
+    woodBCtx.fillStyle = '#141414';
+    woodBCtx.fillRect(0, y0 + plankH - 4.2, 1024, 4.2);
   }
   const woodAlbedo = configureTexture(woodC, true, maxAniso, 2, 2);
   const woodBump = configureTexture(woodBC, false, maxAniso, 2, 2);

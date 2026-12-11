@@ -3,8 +3,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createIslandAudioEngine } from './audioEngine';
 import { createCampfireVisualSystem } from './campfireSystem';
 import { createDogCompanion } from './dogCompanion';
+import { createDualSenseController } from './dualSenseController';
 import { createFirstPersonHands } from './firstPersonHands';
 import { createFishingVisuals } from './fishingVisuals';
+import { createSolarScooter } from './solarScooter';
 import {
   addItem,
   advanceCampfireConstruction,
@@ -153,12 +155,21 @@ export function createIslandEngine(
   const world = buildIslandWorld(scene, textures);
   const house = buildCosyWoodenHouse(scene, textures, isSoftwareGl);
   const hands = createFirstPersonHands(camera, textures);
-  const dog = createDogCompanion(scene, textures, { x: 2.6, z: 22.8 });
+  const dog = createDogCompanion(scene, textures, { x: 0.75, z: 19.3 });
+  const scooter = createSolarScooter(scene, textures);
   const campfireVis = createCampfireVisualSystem(scene, textures);
   const fishingVis = createFishingVisuals(scene);
   const audio = createIslandAudioEngine();
   let radioLoadedOnce = false;
   const radio = createPatioRadioPlayer(() => {
+    pushHud();
+  });
+  const dualSense = createDualSenseController((connected, label) => {
+    if (connected) {
+      showToast(`${label || 'Controller'} connected — ready to play with haptics!`, 3.6);
+    } else {
+      showToast('Controller disconnected. Keyboard & mouse active.', 2.6);
+    }
     pushHud();
   });
 
@@ -189,6 +200,7 @@ export function createIslandEngine(
   let comfort = 95;
   let isSeated = false;
   let seatReturnPos = new THREE.Vector3();
+  let isRidingScooter = false;
 
   let inventory: InventorySlot[] = createInitialInventory();
   let equippedSlot = 0; // 0..7
@@ -237,10 +249,43 @@ export function createIslandEngine(
   };
 
   const syncHandsEquipped = () => {
+    if (isRidingScooter) {
+      hands.setEquippedItem(null);
+      return;
+    }
     const eq = getEquippedItem();
     hands.setEquippedItem(eq, handRoastFish, handRoastProgress);
   };
   syncHandsEquipped();
+
+  const mountScooter = () => {
+    if (isRidingScooter) return;
+    isSeated = false;
+    fishing.phase = 'idle';
+    fishing.hookedFish = null;
+    isRidingScooter = true;
+    playerYaw = scooter.state.yaw + Math.PI;
+    playerPitch = -0.06;
+    playerPos.set(scooter.state.x, scooter.state.y, scooter.state.z);
+    syncHandsEquipped();
+    dualSense.triggerHaptic('ui');
+    showToast('Mounted Solar Mini Scooter! Drive with W/S or R2/L2 · Press E or ○ to dismount.', 3.8);
+    pushHud();
+  };
+
+  const dismountScooter = () => {
+    if (!isRidingScooter) return;
+    isRidingScooter = false;
+    scooter.getDismountPos(_tempPos);
+    const safe = resolvePlayerPosition(_tempPos.x, _tempPos.z);
+    playerPos.set(safe.x, getWalkableFloorY(safe.x, safe.z), safe.z);
+    playerVelY = 0;
+    isGrounded = true;
+    syncHandsEquipped();
+    dualSense.triggerHaptic('ui');
+    showToast('Parked Solar Scooter. Sunlight recharges it automatically.', 3.2);
+    pushHud();
+  };
 
   const checkHasSavedGame = (): boolean => {
     try {
@@ -375,9 +420,11 @@ export function createIslandEngine(
           campfiresLitCount++;
           hands.triggerAction('strike_fire');
           audio.playSparkFire();
+          dualSense.triggerHaptic('fire');
         } else {
           hands.triggerAction('build');
           audio.playStoneClink();
+          dualSense.triggerHaptic('ui');
         }
         saveProgress(true);
       }
@@ -419,7 +466,7 @@ export function createIslandEngine(
   };
 
   const handlePrimaryAction = () => {
-    if (phase !== 'playing' || inventoryOpen) return;
+    if (phase !== 'playing' || inventoryOpen || radioOpen || isRidingScooter) return;
     audio.unlock();
 
     if (isSeated) {
@@ -442,6 +489,7 @@ export function createIslandEngine(
       if (target) {
         target.hp -= 1;
         audio.playChopWood();
+        dualSense.triggerHaptic('chop');
         inventory = addItem(inventory, 'firewood', 1);
         if (target.hp <= 0) {
           target.mesh.visible = false;
@@ -488,6 +536,7 @@ export function createIslandEngine(
           campfires = campfires.map((c) => (c.id === nearFire.id ? res.campfire : c));
           campfireVis.sync(campfires);
           campfiresLitCount++;
+          dualSense.triggerHaptic('fire');
           saveProgress(true);
           showToast(res.message);
           pushHud();
@@ -550,6 +599,7 @@ export function createIslandEngine(
     if (eq === 'fetch_stick') {
       hands.triggerAction('throw');
       audio.playFishingCast();
+      dualSense.triggerHaptic('throw');
       _tempPos.copy(playerPos);
       _tempPos.y += EYE_HEIGHT - 0.15;
       dog.throwFetchStick(_tempPos, _camDir);
@@ -661,7 +711,7 @@ export function createIslandEngine(
   };
 
   const handleSecondaryAction = () => {
-    if (phase !== 'playing' || inventoryOpen) return;
+    if (phase !== 'playing' || inventoryOpen || radioOpen || isRidingScooter) return;
     audio.unlock();
 
     if (isSeated) {
@@ -687,7 +737,7 @@ export function createIslandEngine(
       const foodSlot = inventory.find((s) => isEdibleFood(s.id) || isRawFish(s.id));
       if (foodSlot) {
         inventory = consumeItem(inventory, foodSlot.id, 1).inventory;
-        dog.feedDog();
+        dog.feedDog(playerPos);
         hands.triggerAction('pet');
         audio.playDogBark(1);
         audio.playEatCrunch();
@@ -707,6 +757,10 @@ export function createIslandEngine(
     activePrompt = null;
     activeInteractFn = null;
     if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+
+    if (isRidingScooter) {
+      return;
+    }
 
     if (isSeated) {
       activePrompt = { key: 'E', label: 'Stand Up', targetType: 'chair' };
@@ -761,21 +815,49 @@ export function createIslandEngine(
       () => {
         if (canFeedEquipped && eq) {
           inventory = consumeItem(inventory, eq, 1).inventory;
-          dog.feedDog();
+          dog.feedDog(playerPos);
           hands.triggerAction('pet');
+          dualSense.triggerHaptic('pet');
           audio.playDogBark(1);
           audio.playEatCrunch();
           showToast(`Fed ${ITEM_CATALOG[eq].name} to Bodie!`);
           syncHandsEquipped();
         } else {
-          dog.petDog();
+          dog.petDog(playerPos);
           hands.triggerAction('pet');
+          dualSense.triggerHaptic('pet');
           audio.playDogBark(1);
           comfort = Math.min(100, comfort + 8);
           showToast('Bodie leans into your hand and wags his tail happily.');
         }
         pushHud();
       },
+    );
+
+    // 1B. Solar-Powered Mini Scooter (Ride around the island!)
+    const scooterPos = scooter.getInteractPos(new THREE.Vector3());
+    const batPct = Math.round(scooter.state.battery);
+    const chargeStatus = scooter.state.chargingAtDock
+      ? 'Charging fast on Solar Dock'
+      : scooter.state.isCharging
+        ? 'Trickle charging in sunlight'
+        : batPct >= 99
+          ? 'Fully charged'
+          : 'Park in sunlight to recharge';
+    consider(
+      scooterPos,
+      3.5,
+      {
+        key: 'E',
+        label: 'Ride Solar Mini Scooter',
+        sublabel: `Battery ${batPct}% · ${chargeStatus}`,
+        targetType: 'scooter',
+      },
+      () => {
+        mountScooter();
+      },
+      0.38,
+      -0.35,
     );
 
     // 2. Campfires (Advance Stage / Cook Fish / Collect Cooked Fish / Sit beside fire)
@@ -916,6 +998,7 @@ export function createIslandEngine(
           houseState.doorOpen = !houseState.doorOpen;
           hands.triggerAction('pickup');
           audio.playDoorToggle();
+          dog.notifySound(playerPos);
           saveProgress(true);
         } else if (hi.id === 'house_lamp') {
           houseState.interiorLampOn = !houseState.interiorLampOn;
@@ -1085,14 +1168,18 @@ export function createIslandEngine(
         }
       } else if (code === 'KeyE') {
         audio.unlock();
-        if (activeInteractFn) {
+        if (isRidingScooter) {
+          dismountScooter();
+        } else if (activeInteractFn) {
           activeInteractFn();
         }
       } else if (code === 'KeyF') {
-        // Cycle hotbar slot cleanly
-        equippedSlot = (equippedSlot + 1) % 8;
-        syncHandsEquipped();
-        pushHud();
+        if (!isRidingScooter) {
+          // Cycle hotbar slot cleanly
+          equippedSlot = (equippedSlot + 1) % 8;
+          syncHandsEquipped();
+          pushHud();
+        }
       } else if (code === 'KeyC') {
         callDog();
       } else if (code.startsWith('Digit')) {
@@ -1210,6 +1297,7 @@ export function createIslandEngine(
     const hotbar = getHotbarSlots(inventory);
     // yaw = 0 faces -Z (North / Mountain), yaw = PI faces +Z (South / Ocean)
     const heading = (((-THREE.MathUtils.radToDeg(playerYaw)) % 360) + 360) % 360;
+    const padStatus = dualSense.getStatus();
     onHudUpdate({
       phase,
       pointerLocked,
@@ -1241,6 +1329,13 @@ export function createIslandEngine(
       radio: radio.getSnapshot(),
       playerHeadingDeg: Math.round(heading),
       hasSavedGame: checkHasSavedGame(),
+      gamepadConnected: padStatus.connected,
+      gamepadName: padStatus.name,
+      isRidingScooter,
+      scooterSpeedKmh: Math.round(Math.abs(scooter.state.speed) * 3.6),
+      scooterBattery: Math.round(scooter.state.battery),
+      scooterCharging: scooter.state.isCharging,
+      scooterAtDock: scooter.state.chargingAtDock,
     });
   };
 
@@ -1371,110 +1466,291 @@ export function createIslandEngine(
     const period = getTimePeriod(timeOfDay);
     const weatherProfile = getWeatherProfile(weather);
 
+    // Poll PS5 DualSense / Standard Gamepad every frame across title, pause, modals & active play
+    const pad = dualSense.poll();
+    if (pad.connected) {
+      if (phase === 'title') {
+        if (pad.justPressed.cross || pad.justPressed.options) {
+          startGame(false);
+        }
+      } else if (phase === 'paused') {
+        if (pad.justPressed.options || pad.justPressed.circle || pad.justPressed.cross) {
+          resumeGame();
+        }
+      } else if (phase === 'playing') {
+        if (radioOpen) {
+          if (pad.justPressed.circle || pad.justPressed.dpadRight || pad.justPressed.options) {
+            toggleRadio();
+          } else if (pad.justPressed.l1) {
+            audio.unlock();
+            radio.prevStation();
+          } else if (pad.justPressed.r1) {
+            audio.unlock();
+            radio.nextStation();
+          } else if (pad.justPressed.cross || pad.justPressed.r2) {
+            audio.unlock();
+            radio.togglePlay();
+          }
+        } else if (inventoryOpen) {
+          if (
+            pad.justPressed.circle ||
+            pad.justPressed.triangle ||
+            pad.justPressed.touchpad ||
+            pad.justPressed.options
+          ) {
+            toggleInventory();
+          }
+        } else {
+          if (pad.justPressed.options) {
+            pauseGame();
+          } else if (pad.justPressed.triangle || pad.justPressed.touchpad) {
+            toggleInventory();
+          } else if (pad.justPressed.dpadRight) {
+            toggleRadio();
+          } else if (pad.justPressed.dpadUp) {
+            callDog();
+          } else if (pad.justPressed.dpadDown) {
+            if (radio.getSnapshot().isPlaying) {
+              radio.togglePlay();
+            } else {
+              toggleMute();
+            }
+          } else if (pad.justPressed.l1 && !isRidingScooter) {
+            equippedSlot = (equippedSlot + 7) % 8;
+            syncHandsEquipped();
+            pushHud();
+          } else if (pad.justPressed.r1 && !isRidingScooter) {
+            equippedSlot = (equippedSlot + 1) % 8;
+            syncHandsEquipped();
+            pushHud();
+          } else if (pad.justPressed.square) {
+            audio.unlock();
+            if (isRidingScooter) {
+              dismountScooter();
+            } else if (activeInteractFn) {
+              activeInteractFn();
+            }
+          } else if (pad.justPressed.circle) {
+            if (isRidingScooter) {
+              dismountScooter();
+            } else if (isSeated) {
+              isSeated = false;
+              playerPos.copy(seatReturnPos);
+              pushHud();
+            }
+          } else if (pad.justPressed.cross && !isRidingScooter) {
+            if (isSeated) {
+              isSeated = false;
+              playerPos.copy(seatReturnPos);
+            } else {
+              jumpBufferTimer = 0.14;
+            }
+          } else if (pad.justPressed.r2 && !isRidingScooter) {
+            handlePrimaryAction();
+          } else if (pad.justPressed.l2 && !isRidingScooter) {
+            handleSecondaryAction();
+          }
+        }
+      }
+    }
+
     // Update Camera & Player Simulation
     let moveSpeed = 0;
     let isRunning = false;
 
     if (phase === 'title') {
-      // Live World Panoramic Flyover showing sparkling ocean shoreline, cosy cottage, palms & lush green mountain!
+      // Live World Panoramic Flyover showing sparkling ocean shoreline, cosy cottage, solar scooter & far green mountain!
       hands.root.visible = false;
       const sweep = simTime * 0.12;
       const camX = Math.sin(sweep) * 26 + 22;
       const camZ = 48 + Math.cos(sweep * 0.7) * 8;
       const camY = 13.5 + Math.sin(sweep * 0.5) * 1.8;
       camera.position.set(camX, camY, camZ);
-      camera.lookAt(HOUSE_CENTER.x - 2, HOUSE_FLOOR_Y + 3.6, HOUSE_CENTER.z - 8);
+      camera.lookAt(HOUSE_CENTER.x + 1, HOUSE_FLOOR_Y + 3.4, HOUSE_CENTER.z - 8);
+
+      scooter.update({
+        dt,
+        time: simTime,
+        isRiding: false,
+        throttleInput: 0,
+        steerInput: 0,
+        timeOfDay,
+        weather,
+        isNight,
+        obstacles: world.obstacles,
+        wallColliders: house.colliders,
+      });
     } else {
       hands.root.visible = true;
 
       if (phase === 'playing' && !inventoryOpen && !radioOpen) {
-        const fwdIn =
+        // Right Analog Stick smooth first-person camera look
+        if (pad.connected && (Math.abs(pad.lookX) > 0.001 || Math.abs(pad.lookY) > 0.001)) {
+          const dyaw = pad.lookX * dt * 2.35;
+          const dpitch = pad.lookY * dt * 1.75;
+          playerYaw -= dyaw;
+          playerPitch = THREE.MathUtils.clamp(playerPitch - dpitch, -1.32, 1.32);
+          lookDeltaX += dyaw * 320;
+          lookDeltaY += dpitch * 320;
+        }
+
+        const keyFwd =
           (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
           (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-        const sideIn =
+        const keySide =
           (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
           (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
 
-        // Stand up smoothly if player begins walking while seated
-        if (isSeated && (fwdIn !== 0 || sideIn !== 0)) {
-          isSeated = false;
-          playerPos.copy(seatReturnPos);
-        }
+        if (isRidingScooter) {
+          // --- Solar Mini Scooter First-Person Driving ---
+          const throttleIn = THREE.MathUtils.clamp(
+            keyFwd + (pad.r2Held ? 1 : 0) - (pad.l2Held ? 1 : 0) - (pad.connected ? pad.moveY : 0),
+            -1,
+            1,
+          );
+          const steerIn = THREE.MathUtils.clamp(
+            keySide + (pad.connected ? pad.moveX : 0),
+            -1,
+            1,
+          );
 
-        // First-Person Movement (WASD / Arrows)
-        if (!isSeated) {
+          const prevScooterYaw = scooter.state.yaw;
+          scooter.update({
+            dt,
+            time: simTime,
+            isRiding: true,
+            throttleInput: throttleIn,
+            steerInput: steerIn,
+            timeOfDay,
+            weather,
+            isNight,
+            obstacles: world.obstacles,
+            wallColliders: house.colliders,
+          });
 
-          // Cancel fishing if player walks away
-          if ((fwdIn !== 0 || sideIn !== 0) && fishing.phase !== 'idle') {
-            fishing.phase = 'idle';
-            fishing.hookedFish = null;
+          // Rotate first-person view smoothly along with scooter steering while allowing free look
+          playerYaw += scooter.state.yaw - prevScooterYaw;
+          playerPos.set(scooter.state.x, scooter.state.y, scooter.state.z);
+          moveSpeed = Math.abs(scooter.state.speed);
+          isGrounded = true;
+        } else {
+          // Scooter parked & solar charging while on foot
+          scooter.update({
+            dt,
+            time: simTime,
+            isRiding: false,
+            throttleInput: 0,
+            steerInput: 0,
+            timeOfDay,
+            weather,
+            isNight,
+            obstacles: world.obstacles,
+            wallColliders: house.colliders,
+          });
+
+          const fwdIn = THREE.MathUtils.clamp(keyFwd - (pad.connected ? pad.moveY : 0), -1, 1);
+          const sideIn = THREE.MathUtils.clamp(keySide + (pad.connected ? pad.moveX : 0), -1, 1);
+
+          // Stand up smoothly if player begins walking while seated
+          if (isSeated && (Math.abs(fwdIn) > 0.1 || Math.abs(sideIn) > 0.1)) {
+            isSeated = false;
+            playerPos.copy(seatReturnPos);
           }
 
-          _forward.set(-Math.sin(playerYaw), 0, -Math.cos(playerYaw));
-          _right.set(Math.cos(playerYaw), 0, -Math.sin(playerYaw));
-          _move.set(0, 0, 0).addScaledVector(_forward, fwdIn).addScaledVector(_right, sideIn);
-
-          isRunning = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && energy > 6;
-          if (_move.lengthSq() > 0.001) {
-            _move.normalize();
-            const speed = isRunning ? RUN_SPEED : WALK_SPEED;
-            const resolved = resolvePlayerPosition(
-              playerPos.x + _move.x * speed * dt,
-              playerPos.z + _move.z * speed * dt,
-            );
-            const moved = Math.hypot(resolved.x - playerPos.x, resolved.z - playerPos.z);
-            playerPos.x = resolved.x;
-            playerPos.z = resolved.z;
-            moveSpeed = moved / dt;
-
-            if (isRunning) {
-              energy = Math.max(4, energy - dt * 1.4);
+          // First-Person Movement (WASD / Arrows / DualSense Left Stick)
+          if (!isSeated) {
+            // Cancel fishing if player walks away
+            if ((Math.abs(fwdIn) > 0.12 || Math.abs(sideIn) > 0.12) && fishing.phase !== 'idle') {
+              fishing.phase = 'idle';
+              fishing.hookedFish = null;
             }
 
-            // Distance-synced human footsteps!
-            if (isGrounded) {
-              stepDistAccum += moved;
-              const strideLen = isRunning ? 2.15 : 1.7;
-              if (stepDistAccum >= strideLen) {
-                stepDistAccum = 0;
-                audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
+            _forward.set(-Math.sin(playerYaw), 0, -Math.cos(playerYaw));
+            _right.set(Math.cos(playerYaw), 0, -Math.sin(playerYaw));
+            _move.set(0, 0, 0).addScaledVector(_forward, fwdIn).addScaledVector(_right, sideIn);
+
+            isRunning =
+              (keys.has('ShiftLeft') || keys.has('ShiftRight') || (pad.connected && pad.sprintHeld)) &&
+              energy > 6;
+            const moveMag = _move.length();
+            if (moveMag > 0.01) {
+              if (moveMag > 1) _move.divideScalar(moveMag);
+              const speed = isRunning ? RUN_SPEED : WALK_SPEED;
+              const resolved = resolvePlayerPosition(
+                playerPos.x + _move.x * speed * dt,
+                playerPos.z + _move.z * speed * dt,
+              );
+              const moved = Math.hypot(resolved.x - playerPos.x, resolved.z - playerPos.z);
+              playerPos.x = resolved.x;
+              playerPos.z = resolved.z;
+              moveSpeed = moved / dt;
+
+              if (isRunning) {
+                energy = Math.max(4, energy - dt * 1.4);
+              }
+
+              // Distance-synced human footsteps!
+              if (isGrounded) {
+                stepDistAccum += moved;
+                const strideLen = isRunning ? 2.15 : 1.7;
+                if (stepDistAccum >= strideLen) {
+                  stepDistAccum = 0;
+                  audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
+                }
               }
             }
-          }
 
-          // Jump with Coyote Time & Input Buffering
-          if (isGrounded) coyoteTimer = 0.1;
-          else coyoteTimer = Math.max(0, coyoteTimer - dt);
-          jumpBufferTimer = Math.max(0, jumpBufferTimer - dt);
+            // Jump with Coyote Time & Input Buffering
+            if (isGrounded) coyoteTimer = 0.1;
+            else coyoteTimer = Math.max(0, coyoteTimer - dt);
+            jumpBufferTimer = Math.max(0, jumpBufferTimer - dt);
 
-          if (jumpBufferTimer > 0 && coyoteTimer > 0) {
-            playerVelY = JUMP_SPEED;
-            isGrounded = false;
-            coyoteTimer = 0;
-            jumpBufferTimer = 0;
-            audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
-          }
+            if (jumpBufferTimer > 0 && coyoteTimer > 0) {
+              playerVelY = JUMP_SPEED;
+              isGrounded = false;
+              coyoteTimer = 0;
+              jumpBufferTimer = 0;
+              audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
+            }
 
-          // Vertical physics & walkable floor clamping
-          const floorY = getWalkableFloorY(playerPos.x, playerPos.z);
-          playerVelY -= GRAVITY * dt;
-          playerPos.y += playerVelY * dt;
-          if (playerPos.y <= floorY) {
-            playerPos.y = floorY;
-            playerVelY = 0;
-            isGrounded = true;
-          } else {
-            isGrounded = false;
+            // Vertical physics & walkable floor clamping
+            const floorY = getWalkableFloorY(playerPos.x, playerPos.z);
+            playerVelY -= GRAVITY * dt;
+            playerPos.y += playerVelY * dt;
+            if (playerPos.y <= floorY) {
+              playerPos.y = floorY;
+              playerVelY = 0;
+              isGrounded = true;
+            } else {
+              isGrounded = false;
+            }
           }
         }
 
-        // Keyboard fallback look (Q / arrows when not using mouse) - kept subtle
+        // Keyboard fallback look (Q / brackets when not using mouse) - kept subtle
         if (keys.has('BracketLeft')) playerYaw += dt * 1.6;
         if (keys.has('BracketRight')) playerYaw -= dt * 1.6;
+      } else if (phase !== 'paused') {
+        scooter.update({
+          dt,
+          time: simTime,
+          isRiding: false,
+          throttleInput: 0,
+          steerInput: 0,
+          timeOfDay,
+          weather,
+          isNight,
+          obstacles: world.obstacles,
+          wallColliders: house.colliders,
+        });
       }
 
-      // First-Person Camera Transform (ALWAYS first-person!)
-      camera.position.set(playerPos.x, playerPos.y + EYE_HEIGHT, playerPos.z);
+      // First-Person Camera Transform (ALWAYS first-person — including on the Solar Scooter!)
+      if (isRidingScooter) {
+        scooter.getRiderEyePos(camera.position);
+      } else {
+        camera.position.set(playerPos.x, playerPos.y + EYE_HEIGHT, playerPos.z);
+      }
       camera.rotation.order = 'YXZ';
       camera.rotation.y = playerYaw;
       camera.rotation.x = playerPitch;
@@ -1495,7 +1771,8 @@ export function createIslandEngine(
             fishing.phase = 'biting';
             fishing.timer = 3.8; // Generous window to hook the fish!
             audio.playWaterSplash(true);
-            showToast('A fish is biting! Click & hold Left Mouse to reel it in!');
+            dualSense.triggerHaptic('bite');
+            showToast('A fish is biting! Click & hold Left Mouse (or R2) to reel it in!');
           }
         } else if (fishing.phase === 'biting') {
           fishing.timer -= dt;
@@ -1505,7 +1782,7 @@ export function createIslandEngine(
             showToast('The fish nibbled and swam off — stay ready!');
           }
         } else if (fishing.phase === 'reeling') {
-          if (mouseDownLeft) {
+          if (mouseDownLeft || pad.r2Held) {
             fishing.reelProgress = Math.min(1, fishing.reelProgress + dt * 0.42);
             // Pull bobber gently toward shore
             fishing.bobberX = THREE.MathUtils.lerp(fishing.bobberX, playerPos.x, dt * 0.45);
@@ -1526,6 +1803,7 @@ export function createIslandEngine(
             fishing.hookedFish = null;
             fishing.reelProgress = 0;
             audio.playCatchChime();
+            dualSense.triggerHaptic('catch');
             syncHandsEquipped();
             saveProgress(true);
             showToast(`Caught a ${ITEM_CATALOG[caught].name}! Added to your pouch.`);
@@ -1568,7 +1846,10 @@ export function createIslandEngine(
 
         // Hand-held Roasting Stick Cooking Progression when standing near lit campfire!
         const roastingOverFire =
-          getEquippedItem() === 'roasting_stick' && handRoastFish !== null && nearestLitDist < 3.6;
+          !isRidingScooter &&
+          getEquippedItem() === 'roasting_stick' &&
+          handRoastFish !== null &&
+          nearestLitDist < 3.6;
         if (roastingOverFire && handRoastProgress < 1) {
           anyCookingNear = true;
           handRoastProgress = Math.min(1, handRoastProgress + dt * 0.16);
@@ -1592,6 +1873,8 @@ export function createIslandEngine(
           roastProgress: handRoastProgress,
           lookDeltaX,
           lookDeltaY,
+          isRidingScooter,
+          scooterSteer: scooter.state.steerAngle,
         });
         lookDeltaX = 0;
         lookDeltaY = 0;
@@ -1603,14 +1886,20 @@ export function createIslandEngine(
         // Update Context [E] Interaction Prompt
         computeContextInteraction();
 
-        // Update Dog Companion AI & Animation
+        // Update Dog Companion AI & Rigged GLB AnimationMixer
         dog.update({
           dt,
           time: simTime,
           playerPos,
+          playerCameraPos: camera.position,
+          playerSpeed: moveSpeed,
+          playerIsSeated: isSeated,
           litCampfirePos: nearestLitPos,
           porchSleepPos: house.porchSleepPos,
           timeOfDay,
+          obstacles: world.obstacles,
+          wallColliders: house.colliders,
+          doorOpen: houseState.doorOpen,
           onBark: (dist) => audio.playDogBark(dist),
           onFootstep: (dist) => audio.playDogFootstep(dist),
           onFetchReturned: () => {
@@ -1670,6 +1959,9 @@ export function createIslandEngine(
           litCampfirePos: null,
           porchSleepPos: house.porchSleepPos,
           timeOfDay,
+          obstacles: world.obstacles,
+          wallColliders: house.colliders,
+          doorOpen: houseState.doorOpen,
           onBark: () => {},
           onFootstep: () => {},
           onFetchReturned: () => {},
@@ -1708,6 +2000,7 @@ export function createIslandEngine(
       energy = 94;
       comfort = 96;
       isSeated = false;
+      isRidingScooter = false;
       inventory = createInitialInventory();
       equippedSlot = 0;
       houseState = { doorOpen: false, interiorLampOn: true, porchLampOn: true };
@@ -1715,6 +2008,7 @@ export function createIslandEngine(
       campfireVis.sync(campfires);
       syncHandsEquipped();
     }
+    isRidingScooter = false;
     phase = 'playing';
     inventoryOpen = false;
     clearInputs();
@@ -1746,6 +2040,7 @@ export function createIslandEngine(
 
   const returnToTitle = () => {
     saveProgress(true);
+    isRidingScooter = false;
     phase = 'title';
     inventoryOpen = false;
     radioOpen = false;
@@ -1940,6 +2235,8 @@ export function createIslandEngine(
       house.dispose();
       hands.dispose();
       dog.dispose();
+      scooter.dispose();
+      dualSense.dispose();
       campfireVis.dispose();
       fishingVis.dispose();
       audio.dispose();

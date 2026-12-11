@@ -77,8 +77,11 @@ export interface CampfireData {
 export type DogBehaviorState =
   | 'FOLLOW'
   | 'SIT_CAMPFIRE'
+  | 'LIE_DOWN'
   | 'SLEEP_HOUSE'
   | 'DRINK_WATER'
+  | 'EAT_FOOD'
+  | 'SNIFF'
   | 'PLAY_ROAM'
   | 'FETCH'
   | 'GREET_PET';
@@ -149,6 +152,7 @@ export interface InteractionPrompt {
     | 'storage'
     | 'chair'
     | 'radio'
+    | 'scooter'
     | 'dog'
     | 'campfire'
     | 'tree'
@@ -185,6 +189,13 @@ export interface HudSnapshot {
   inventoryOpen: boolean;
   radioOpen: boolean;
   radio: RadioStateSnapshot;
+  gamepadConnected: boolean;
+  gamepadName: string | null;
+  isRidingScooter: boolean;
+  scooterSpeedKmh: number;
+  scooterBattery: number;
+  scooterCharging: boolean;
+  scooterAtDock: boolean;
   playerHeadingDeg: number;
   hasSavedGame: boolean;
 }

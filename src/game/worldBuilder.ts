@@ -65,8 +65,8 @@ export function buildIslandWorld(
   };
 
   // --- 1. Sculpted Tropical Island Terrain Mesh ---
-  const size = 240;
-  const segs = 148;
+  const size = 300;
+  const segs = 160;
   const terrainGeo = track(new THREE.PlaneGeometry(size, size, segs, segs));
   terrainGeo.rotateX(-Math.PI / 2);
 
@@ -370,15 +370,15 @@ export function buildIslandWorld(
   };
 
   const mtnTreePositions: { x: number; y: number; z: number; scale: number; rot: number }[] = [];
-  for (let attempt = 0; attempt < 6200 && mtnTreePositions.length < 640; attempt++) {
-    const x = (rand() - 0.5) * 116;
-    const z = -82 + rand() * 98;
+  for (let attempt = 0; attempt < 7200 && mtnTreePositions.length < 680; attempt++) {
+    const x = (rand() - 0.5) * 124;
+    const z = -114 + rand() * 122;
     const y = groundHeightAt(x, z);
     const slope = terrainSlopeAt(x, z);
     if (y < 2.6 || y > 33.0 || slope > 2.4) continue;
-    // Keep dense forest far from the wooden house, open backyard meadow gap, and front beach
-    if (distFromHome(x, z) < 25.0) continue;
-    if (z > -12.0 && Math.abs(x) < 22.0) continue;
+    // Keep dense forest far from the wooden house, wide open backyard meadow gap, and front beach
+    if (distFromHome(x, z) < 28.0) continue;
+    if (z > -28.0 && Math.abs(x) < 26.0) continue;
     if (trailFactorAt(x, z) > 0.34) continue;
     if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius + 1.8)) continue;
     if (mtnTreePositions.some((t) => Math.hypot(t.x - x, t.z - z) < 1.65)) continue;
@@ -465,13 +465,13 @@ export function buildIslandWorld(
 
   // --- 5. Dense Tropical Ferns, Forest Undergrowth & Hibiscus/Plumeria Flowers (Instanced) ---
   const bushPositions: { x: number; y: number; z: number; s: number; rot: number }[] = [];
-  for (let attempt = 0; attempt < 2600 && bushPositions.length < 480; attempt++) {
-    const x = (rand() - 0.5) * 114;
-    const z = -80 + rand() * 116;
+  for (let attempt = 0; attempt < 2800 && bushPositions.length < 480; attempt++) {
+    const x = (rand() - 0.5) * 120;
+    const z = -110 + rand() * 140;
     const y = groundHeightAt(x, z);
     if (y < 2.2 || y > 31.0) continue;
-    if (distFromHome(x, z) < 23.0) continue;
-    if (z > -10.0 && Math.abs(x) < 20.5) continue;
+    if (distFromHome(x, z) < 26.0) continue;
+    if (z > -24.0 && Math.abs(x) < 24.0) continue;
     if (trailFactorAt(x, z) > 0.35) continue;
     if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius - 0.2)) continue;
     bushPositions.push({ x, y, z, s: 0.82 + rand() * 0.88, rot: rand() * Math.PI * 2 });

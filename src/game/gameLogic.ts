@@ -632,9 +632,20 @@ export function chooseNextDogBehavior(params: {
   hasActiveFetchTarget: boolean;
   playerCalled: boolean;
   randVal: number;
+  playerIsSeated?: boolean;
+  playerIdleTime?: number;
 }): DogBehaviorState {
-  const { dog, playerPos, litCampfire, timeOfDay, hasActiveFetchTarget, playerCalled, randVal } =
-    params;
+  const {
+    dog,
+    playerPos,
+    litCampfire,
+    timeOfDay,
+    hasActiveFetchTarget,
+    playerCalled,
+    randVal,
+    playerIsSeated = false,
+    playerIdleTime = 0,
+  } = params;
 
   if (hasActiveFetchTarget) return 'FETCH';
   if (playerCalled) return 'GREET_PET';
@@ -648,7 +659,7 @@ export function chooseNextDogBehavior(params: {
   // If thirsty and freshwater exists nearby
   if (dog.thirst > 72) return 'DRINK_WATER';
 
-  // If player is relaxed near a lit campfire, sit beside the fire
+  // If player is relaxed near a lit campfire, sit or lie beside the fire
   if (litCampfire) {
     const playerToFire = Math.hypot(playerPos.x - litCampfire.x, playerPos.z - litCampfire.z);
     if (playerToFire < 11) {
@@ -662,12 +673,97 @@ export function chooseNextDogBehavior(params: {
     return 'SLEEP_HOUSE';
   }
 
+  // Sit or lie comfortably when the player is seated or resting nearby
+  if (playerIsSeated && distToPlayer < 8) {
+    return randVal > 0.45 ? 'GREET_PET' : 'LIE_DOWN';
+  }
+
+  // When the player stands still / idle nearby, naturally sniff, wander gently, or lie down
+  if (playerIdleTime > 4.5 && distToPlayer < 9) {
+    if (randVal < 0.34) return 'SNIFF';
+    if (randVal < 0.62) return 'LIE_DOWN';
+    if (randVal < 0.84) return 'PLAY_ROAM';
+    return 'GREET_PET';
+  }
+
   // Happy playful bursts when player is exploring outside
   if (dog.happiness > 60 && distToPlayer < 10 && randVal > 0.72) {
     return 'PLAY_ROAM';
   }
 
   return 'FOLLOW';
+}
+
+export interface ObstacleCircle {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export interface ObstacleBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  isDoor?: boolean;
+}
+
+/**
+ * Pure collision-avoidance steering & resolution for the dog companion against trees, rocks, and walls.
+ */
+export function resolveDogObstacles(
+  x: number,
+  z: number,
+  dogRadius: number,
+  circles: readonly ObstacleCircle[],
+  boxes: readonly ObstacleBox[],
+  doorOpen: boolean,
+): { x: number; z: number } {
+  let outX = x;
+  let outZ = z;
+
+  for (const box of boxes) {
+    if (box.isDoor && doorOpen) continue;
+    const cx = Math.max(box.minX, Math.min(outX, box.maxX));
+    const cz = Math.max(box.minZ, Math.min(outZ, box.maxZ));
+    const dx = outX - cx;
+    const dz = outZ - cz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < dogRadius * dogRadius) {
+      const d = Math.sqrt(dSq);
+      if (d > 0.0001) {
+        const push = dogRadius - d;
+        outX += (dx / d) * push;
+        outZ += (dz / d) * push;
+      } else {
+        // Inside AABB: push out along nearest face
+        const dLeft = Math.abs(outX - box.minX);
+        const dRight = Math.abs(box.maxX - outX);
+        const dTop = Math.abs(outZ - box.minZ);
+        const dBot = Math.abs(box.maxZ - outZ);
+        const m = Math.min(dLeft, dRight, dTop, dBot);
+        if (m === dLeft) outX = box.minX - dogRadius;
+        else if (m === dRight) outX = box.maxX + dogRadius;
+        else if (m === dTop) outZ = box.minZ - dogRadius;
+        else outZ = box.maxZ + dogRadius;
+      }
+    }
+  }
+
+  for (const obs of circles) {
+    const minDist = obs.radius + dogRadius;
+    const dx = outX - obs.x;
+    const dz = outZ - obs.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < minDist * minDist && dSq > 0.00001) {
+      const d = Math.sqrt(dSq);
+      const push = minDist - d;
+      outX += (dx / d) * push;
+      outZ += (dz / d) * push;
+    }
+  }
+
+  return { x: outX, z: outZ };
 }
 
 export function getNearestFreshwaterTarget(x: number, z: number): { x: number; z: number } {

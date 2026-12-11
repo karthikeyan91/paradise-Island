@@ -45,6 +45,8 @@ export interface FirstPersonHandsRig {
     roastProgress: number;
     lookDeltaX: number;
     lookDeltaY: number;
+    isRidingScooter?: boolean;
+    scooterSteer?: number;
   }) => void;
   dispose: () => void;
 }
@@ -740,6 +742,8 @@ export function createFirstPersonHands(
     roastProgress,
     lookDeltaX,
     lookDeltaY,
+    isRidingScooter = false,
+    scooterSteer = 0,
   }) => {
     if (isGrounded && moveSpeed > 0.2) {
       walkCycle += dt * (isRunning ? 10.5 : 7.0);
@@ -771,7 +775,26 @@ export function createFirstPersonHands(
     let lCurls: [number, number, number, number, number] = [0.24, 0.32, 0.42, 0.52, 0.62];
     let rCurls: [number, number, number, number, number] = [0.24, 0.32, 0.42, 0.52, 0.62];
 
-    if (equippedId === 'stone_axe' || equippedId === 'small_knife' || equippedId === 'fetch_stick') {
+    if (isRidingScooter) {
+      // Both realistic 5-fingered hands grip the solar scooter's handlebars naturally in first-person!
+      const vibe = Math.sin(time * 26) * 0.0025 * Math.min(1, moveSpeed / 5);
+      const steerPush = scooterSteer * 0.14;
+      lx = -0.245 + swayX * 0.4;
+      ly = -0.255 + vibe + swayY * 0.4;
+      lz = -0.46 + steerPush;
+      lrx = 0.06;
+      lry = -0.06 + scooterSteer * 0.35;
+      lrz = -0.18;
+      lCurls = [0.76, 0.9, 0.94, 0.94, 0.9];
+
+      rx = 0.245 + swayX * 0.4;
+      ry = -0.255 + vibe + swayY * 0.4;
+      rz = -0.46 - steerPush;
+      rrx = 0.06;
+      rry = 0.06 + scooterSteer * 0.35;
+      rrz = 0.18;
+      rCurls = [0.76, 0.9, 0.94, 0.94, 0.9];
+    } else if (equippedId === 'stone_axe' || equippedId === 'small_knife' || equippedId === 'fetch_stick') {
       rx = 0.235 + bobX + swayX;
       ry = -0.235 - bobY + breath + swayY;
       rz = -0.43;

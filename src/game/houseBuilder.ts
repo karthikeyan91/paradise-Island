@@ -52,28 +52,32 @@ export function buildCosyWoodenHouse(
       color: 0xffffff,
       map: textures.woodAlbedo,
       bumpMap: textures.woodBump,
-      bumpScale: 0.03,
-      roughness: 0.78,
-      metalness: 0.04,
+      bumpScale: 0.068,
+      roughness: 0.87,
+      metalness: 0.02,
+      envMapIntensity: 0.24,
     }),
   );
   const darkTimberMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x5c3c24,
+      color: 0x6b4a2e,
+      map: textures.woodAlbedo,
       bumpMap: textures.woodBump,
-      bumpScale: 0.025,
-      roughness: 0.84,
-      metalness: 0.05,
+      bumpScale: 0.064,
+      roughness: 0.9,
+      metalness: 0.02,
+      envMapIntensity: 0.22,
     }),
   );
   const warmFloorMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xe6cdb0,
+      color: 0xdcc2a2,
       map: textures.woodAlbedo,
       bumpMap: textures.woodBump,
-      bumpScale: 0.02,
-      roughness: 0.62,
-      metalness: 0.04,
+      bumpScale: 0.056,
+      roughness: 0.78,
+      metalness: 0.03,
+      envMapIntensity: 0.26,
     }),
   );
   const roofMat = track(
@@ -221,11 +225,30 @@ export function buildCosyWoodenHouse(
   // Porch side rails
   addBox(0.12, 0.1, porchDepth - 0.3, -HOUSE_HALF_W + 0.2, 0.95, HOUSE_HALF_D + porchDepth / 2, darkTimberMat);
   addBox(0.12, 0.1, porchDepth - 0.3, HOUSE_HALF_W - 0.2, 0.95, HOUSE_HALF_D + porchDepth / 2, darkTimberMat);
-  // Balusters
+  // Balusters (with subtle hand-built weathered tilt variation & salt-worn patch boards)
   for (let bx = -3.7; bx <= -1.6; bx += 0.42) {
     addBox(0.06, 0.9, 0.06, bx, 0.45, HOUSE_HALF_D + porchDepth - 0.18, wallWoodMat);
     addBox(0.06, 0.9, 0.06, -bx, 0.45, HOUSE_HALF_D + porchDepth - 0.18, wallWoodMat);
   }
+  // Subtle physical weathered driftwood repair slats & aged trim patches on exterior walls & porch
+  const weatheredPatchMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x8f7458,
+      map: textures.woodAlbedo,
+      bumpMap: textures.woodBump,
+      bumpScale: 0.075,
+      roughness: 0.94,
+      envMapIntensity: 0.18,
+    }),
+  );
+  const patch1 = addBox(1.15, 0.22, 0.035, -2.95, 0.62, HOUSE_HALF_D + 0.11, weatheredPatchMat);
+  patch1.rotation.z = 0.025;
+  const patch2 = addBox(0.86, 0.19, 0.035, 3.15, 0.46, HOUSE_HALF_D + 0.11, weatheredPatchMat);
+  patch2.rotation.z = -0.02;
+  const patch3 = addBox(0.035, 0.24, 1.35, HOUSE_HALF_W + 0.11, 0.78, 1.1, weatheredPatchMat);
+  patch3.rotation.x = 0.018;
+  const patch4 = addBox(1.3, 0.025, 0.26, -2.1, 0.0, HOUSE_HALF_D + 1.45, weatheredPatchMat);
+  patch4.rotation.y = 0.03;
 
   // --- Vintage Coastal Wooden Patio Radio on Porch Side Table (Right Side of Front Patio) ---
   const patioTableX = 2.45;

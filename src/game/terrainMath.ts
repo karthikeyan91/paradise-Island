@@ -9,8 +9,8 @@ export const HOUSE_FLOOR_Y = 2.75;
 export const HOUSE_HALF_W = 4.2;
 export const HOUSE_HALF_D = 3.4;
 
-// Mountain peak rises far behind the house with a wide open meadow gap in between
-export const MOUNTAIN_CENTER = { x: -2, z: -46 };
+// Mountain peak rises far in the distance behind the house with a wide open meadow gap in between
+export const MOUNTAIN_CENTER = { x: -2, z: -74 };
 
 // Two serene freshwater spots on the island
 export const FRESHWATER_SPOTS = [
@@ -94,7 +94,7 @@ export function groundHeightAt(x: number, z: number): number {
 
   // Slightly wider south beach cove and extended northern mountain headland
   const southCove = z > 10 ? 4.5 : 0;
-  const northHeadland = z < -10 ? 22.0 * smoothstep(-10, -34, z) : 0;
+  const northHeadland = z < -10 ? 52.0 * smoothstep(-10, -58, z) : 0;
   const effRadius = ISLAND_RADIUS + coastNoise + southCove + northHeadland;
   const dist = Math.hypot(x, z);
 
@@ -115,8 +115,8 @@ export function groundHeightAt(x: number, z: number): number {
   const mountainPeak =
     Math.exp(-(mDist * mDist) / (2 * 18.5 * 18.5)) * (26.5 + (mNoise - 0.5) * 6.5 - ridge * 2.5);
   // Secondary eastern shoulder ridge also set far back
-  const sDist = Math.hypot(x - 19, z + 40);
-  const shoulder = Math.exp(-(sDist * sDist) / (2 * 14.5 * 14.5)) * 12.2;
+  const sDist = Math.hypot(x - 22, z + 66);
+  const shoulder = Math.exp(-(sDist * sDist) / (2 * 15.5 * 15.5)) * 12.6;
 
   h += (mountainPeak + shoulder) * smoothstep(effRadius, effRadius * 0.52, dist);
 
@@ -139,12 +139,12 @@ export function groundHeightAt(x: number, z: number): number {
     const houseGroundY = 2.05;
     h = h * (1 - flatBlend) + houseGroundY * flatBlend;
   }
-  // Open flat grassy meadow gap between back of house (z ~ 10) and foot of distant hill (z ~ -20)
-  if (z > -20 && z < 14 && Math.abs(x) < 28) {
-    const gapZ = smoothstep(-20, -10, z) * smoothstep(14, 7, z);
-    const gapX = smoothstep(28, 12, Math.abs(x));
-    const meadowBlend = gapZ * gapX * 0.88;
-    const meadowY = 2.15 + (fbm2D(x * 0.06, z * 0.06, 2) - 0.5) * 0.45;
+  // Wide open flat grassy meadow gap between back of house (z ~ 10) and foot of far distant hill (z ~ -44)
+  if (z > -44 && z < 14 && Math.abs(x) < 36) {
+    const gapZ = smoothstep(-44, -26, z) * smoothstep(14, 6, z);
+    const gapX = smoothstep(36, 16, Math.abs(x));
+    const meadowBlend = gapZ * gapX * 0.92;
+    const meadowY = 2.15 + (fbm2D(x * 0.055, z * 0.055, 2) - 0.5) * 0.42;
     h = h * (1 - meadowBlend) + meadowY * meadowBlend;
   }
 
