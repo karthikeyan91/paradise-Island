@@ -1,0 +1,1953 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createIslandAudioEngine } from './audioEngine';
+import { createCampfireVisualSystem } from './campfireSystem';
+import { createDogCompanion } from './dogCompanion';
+import { createFirstPersonHands } from './firstPersonHands';
+import { createFishingVisuals } from './fishingVisuals';
+import {
+  addItem,
+  advanceCampfireConstruction,
+  applyCraftRecipe,
+  consumeItem,
+  CRAFT_RECIPES,
+  createInitialInventory,
+  formatTimeOfDay,
+  getHotbarSlots,
+  getItemCount,
+  getTimePeriod,
+  getWeatherProfile,
+  isEdibleFood,
+  isRawFish,
+  ITEM_CATALOG,
+  parseSaveData,
+  pickRandomFish,
+  SAVE_STORAGE_KEY,
+  serializeSaveData,
+  startCookingOnCampfire,
+  stepCookingProgress,
+} from './gameLogic';
+import { buildCosyWoodenHouse } from './houseBuilder';
+import { createAtmosphereAndOcean } from './oceanAndSky';
+import { createPatioRadioPlayer } from './radioPlayer';
+import {
+  FRESHWATER_SPOTS,
+  groundHeightAt,
+  HOUSE_CENTER,
+  HOUSE_FLOOR_Y,
+  HOUSE_HALF_D,
+  HOUSE_HALF_W,
+  isInsideHouseFootprint,
+  isNearOceanShore,
+  isSuitableForCampfire,
+  surfaceTypeAt,
+  WATER_LEVEL,
+} from './terrainMath';
+import { createProceduralTextures } from './textures';
+import type {
+  CampfireData,
+  FishingStateData,
+  GamePhase,
+  HouseStateData,
+  HudSnapshot,
+  InteractionPrompt,
+  InventorySlot,
+  IslandSaveData,
+  ItemId,
+  RadioStation,
+  WeatherType,
+} from './types';
+import { buildIslandWorld } from './worldBuilder';
+
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _move = new THREE.Vector3();
+const _rodTip = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+const _tempPos = new THREE.Vector3();
+
+const EYE_HEIGHT = 1.66;
+const WALK_SPEED = 4.6;
+const RUN_SPEED = 7.4;
+const JUMP_SPEED = 5.8;
+const GRAVITY = 15.5;
+
+export interface IslandEngineApi {
+  startGame: (loadSaved?: boolean) => void;
+  resumeGame: () => void;
+  pauseGame: () => void;
+  returnToTitle: () => void;
+  toggleInventory: () => void;
+  toggleRadio: () => void;
+  radioPlayStation: (station: RadioStation) => void;
+  radioTogglePlay: () => void;
+  radioNext: () => void;
+  radioPrev: () => void;
+  radioSetVolume: (vol: number) => void;
+  radioLoadStations: (query?: string, category?: string) => void;
+  selectHotbarSlot: (index: number) => void;
+  craftRecipe: (recipeId: string) => void;
+  useInventoryItem: (itemId: ItemId) => void;
+  setWeather: (weather: WeatherType) => void;
+  setTimeOfDay: (hour: number) => void;
+  toggleMute: () => void;
+  saveProgress: () => void;
+  resetSave: () => void;
+  callDog: () => void;
+  buildCampfireAtFeet: () => void;
+  dispose: () => void;
+}
+
+export function createIslandEngine(
+  container: HTMLElement,
+  onHudUpdate: (snapshot: HudSnapshot) => void,
+): IslandEngineApi {
+  // 1. Software WebGL Detection (renderer string only)
+  const isSoftwareGl = (() => {
+    const probeCanvas = document.createElement('canvas');
+    const gl = probeCanvas.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  })();
+
+  // 2. Renderer, Scene, Camera, RoomEnvironment
+  const renderer = new THREE.WebGLRenderer({
+    antialias: !isSoftwareGl,
+    powerPreference: 'high-performance',
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = !isSoftwareGl;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+  renderer.domElement.style.display = 'block';
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.domElement.setAttribute('data-testid', 'island-canvas');
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(
+    68,
+    (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
+    0.06,
+    900,
+  );
+  scene.add(camera);
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.52;
+  pmrem.dispose();
+
+  // 3. Build World, Ocean, Sky, Cosy House, Hands, Dog, Campfires, Fishing, Audio
+  const textures = createProceduralTextures(renderer);
+  const atmosphere = createAtmosphereAndOcean(scene, isSoftwareGl);
+  const world = buildIslandWorld(scene, textures);
+  const house = buildCosyWoodenHouse(scene, textures, isSoftwareGl);
+  const hands = createFirstPersonHands(camera, textures);
+  const dog = createDogCompanion(scene, textures, { x: 2.6, z: 22.8 });
+  const campfireVis = createCampfireVisualSystem(scene, textures);
+  const fishingVis = createFishingVisuals(scene);
+  const audio = createIslandAudioEngine();
+  let radioLoadedOnce = false;
+  const radio = createPatioRadioPlayer(() => {
+    pushHud();
+  });
+
+  if (!isSoftwareGl) {
+    renderer.compile(scene, camera);
+  }
+
+  // 4. Core Simulation State
+  let phase: GamePhase = 'title';
+  let inventoryOpen = false;
+  let radioOpen = false;
+  let pointerLocked = false;
+  let day = 1;
+  let timeOfDay = 8.0; // Warm golden morning sunrise!
+  let weather: WeatherType = 'sunny';
+  let weatherTimer = 180;
+
+  // Player wakes up inside the cozy wooden house facing directly toward the wooden front door & ocean!
+  const playerPos = new THREE.Vector3(0.0, HOUSE_FLOOR_Y, HOUSE_CENTER.z + 0.05);
+  let playerVelY = 0;
+  let playerYaw = Math.PI; // Facing straight South (+Z) toward front door & sparkling ocean
+  let playerPitch = -0.04;
+  let isGrounded = true;
+  let coyoteTimer = 0;
+  let jumpBufferTimer = 0;
+  let stepDistAccum = 0;
+  let energy = 92;
+  let comfort = 95;
+  let isSeated = false;
+  let seatReturnPos = new THREE.Vector3();
+
+  let inventory: InventorySlot[] = createInitialInventory();
+  let equippedSlot = 0; // 0..7
+  let houseState: HouseStateData = {
+    doorOpen: false,
+    interiorLampOn: true,
+    porchLampOn: true,
+  };
+
+  // Starter unlit stone-ring hearth spot or clean beach? Let's start with 0 campfires OR 1 cozy beach firepit already waiting for kindling?
+  // Let's keep the beach natural and pristine, AND give the player starter stones/branches/leaves in their pouch (plus scattered nearby on the sand) so they can build a campfire anywhere right away!
+  let campfires: CampfireData[] = [];
+  let fishCaughtCount = 0;
+  let campfiresLitCount = 0;
+
+  const fishing: FishingStateData = {
+    phase: 'idle',
+    rodRigged: true,
+    timer: 0,
+    biteTimer: 0,
+    reelProgress: 0,
+    hookedFish: null,
+    bobberX: 0,
+    bobberY: 0,
+    bobberZ: 0,
+  };
+
+  // Hand roasting state when holding roasting_stick near lit campfire
+  let handRoastFish: ItemId | null = null;
+  let handRoastProgress = 0;
+
+  let activePrompt: InteractionPrompt | null = null;
+  let activeInteractFn: (() => void) | null = null;
+  let toastText: string | null = null;
+  let toastTimer = 0;
+
+  const showToast = (msg: string, duration = 3.2) => {
+    toastText = msg;
+    toastTimer = duration;
+    pushHud();
+  };
+
+  const getEquippedItem = (): ItemId | null => {
+    const hotbar = getHotbarSlots(inventory);
+    return hotbar[equippedSlot]?.id ?? null;
+  };
+
+  const syncHandsEquipped = () => {
+    const eq = getEquippedItem();
+    hands.setEquippedItem(eq, handRoastFish, handRoastProgress);
+  };
+  syncHandsEquipped();
+
+  const checkHasSavedGame = (): boolean => {
+    try {
+      return parseSaveData(window.localStorage.getItem(SAVE_STORAGE_KEY)) !== null;
+    } catch {
+      return false;
+    }
+  };
+
+  const saveProgress = (silent = false) => {
+    try {
+      const payload: IslandSaveData = {
+        version: 1,
+        savedAt: Date.now(),
+        day,
+        timeOfDay,
+        weather,
+        player: {
+          x: playerPos.x,
+          y: playerPos.y,
+          z: playerPos.z,
+          yaw: playerYaw,
+          pitch: playerPitch,
+          energy,
+          comfort,
+        },
+        inventory,
+        equippedSlot,
+        rodRigged: fishing.rodRigged,
+        campfires,
+        house: { ...houseState },
+        dog: {
+          x: dog.state.x,
+          z: dog.state.z,
+          happiness: dog.state.happiness,
+          hunger: dog.state.hunger,
+          thirst: dog.state.thirst,
+        },
+        stats: {
+          fishCaughtCount,
+          campfiresLitCount,
+        },
+      };
+      window.localStorage.setItem(SAVE_STORAGE_KEY, serializeSaveData(payload));
+      if (!silent) showToast('Island progress saved.');
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const loadSavedGame = (): boolean => {
+    try {
+      const parsed = parseSaveData(window.localStorage.getItem(SAVE_STORAGE_KEY));
+      if (!parsed) return false;
+      day = parsed.day;
+      timeOfDay = parsed.timeOfDay;
+      weather = parsed.weather;
+      playerPos.set(parsed.player.x, parsed.player.y, parsed.player.z);
+      playerYaw = parsed.player.yaw;
+      playerPitch = parsed.player.pitch;
+      energy = parsed.player.energy;
+      comfort = parsed.player.comfort;
+      inventory = parsed.inventory;
+      equippedSlot = parsed.equippedSlot;
+      fishing.rodRigged = parsed.rodRigged;
+      campfires = parsed.campfires || [];
+      houseState = parsed.house || houseState;
+      dog.state.x = parsed.dog.x;
+      dog.state.z = parsed.dog.z;
+      dog.state.happiness = parsed.dog.happiness;
+      dog.state.hunger = parsed.dog.hunger;
+      dog.state.thirst = parsed.dog.thirst;
+      fishCaughtCount = parsed.stats?.fishCaughtCount ?? 0;
+      campfiresLitCount = parsed.stats?.campfiresLitCount ?? 0;
+      campfireVis.sync(campfires);
+      syncHandsEquipped();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // 5. Input Handling (Unified held + edge triggers, Pointer Lock + drag look fallback)
+  const keys = new Set<string>();
+  let mouseDownLeft = false;
+  let mouseDownRight = false;
+  let isDraggingLook = false;
+  let lookDeltaX = 0;
+  let lookDeltaY = 0;
+  let lastReelSoundTime = 0;
+
+  const setBodyState = (s: GamePhase) => {
+    document.body.dataset.state = s;
+  };
+  setBodyState('title');
+
+  const clearInputs = () => {
+    keys.clear();
+    mouseDownLeft = false;
+    mouseDownRight = false;
+    isDraggingLook = false;
+  };
+
+  const requestLock = () => {
+    if (phase === 'playing' && !inventoryOpen && document.pointerLockElement !== renderer.domElement) {
+      renderer.domElement.requestPointerLock?.();
+    }
+  };
+
+  const releaseLock = () => {
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  };
+
+  // --- Gameplay Actions ---
+  const buildCampfireAtFeet = () => {
+    camera.getWorldDirection(_camDir);
+    const px = playerPos.x + _camDir.x * 2.4;
+    const pz = playerPos.z + _camDir.z * 2.4;
+
+    // First check if standing right next to an existing unfinished campfire
+    const nearFire = campfires.find((c) => Math.hypot(c.x - px, c.z - pz) < 2.8);
+    if (nearFire) {
+      const res = advanceCampfireConstruction(nearFire, inventory, getEquippedItem());
+      if (res.changed) {
+        const wasLit = nearFire.stage === 'lit';
+        campfires = campfires.map((c) => (c.id === nearFire.id ? res.campfire : c));
+        inventory = res.inventory;
+        campfireVis.sync(campfires);
+        if (!wasLit && res.campfire.stage === 'lit') {
+          campfiresLitCount++;
+          hands.triggerAction('strike_fire');
+          audio.playSparkFire();
+        } else {
+          hands.triggerAction('build');
+          audio.playStoneClink();
+        }
+        saveProgress(true);
+      }
+      showToast(res.message);
+      syncHandsEquipped();
+      pushHud();
+      return;
+    }
+
+    const check = isSuitableForCampfire(px, pz);
+    if (!check.ok) {
+      showToast(check.reason || 'Cannot place campfire here.');
+      return;
+    }
+    if (getItemCount(inventory, 'stone') < 4) {
+      showToast('Gather 4 Smooth Stones to arrange a campfire ring.');
+      return;
+    }
+    const consumed = consumeItem(inventory, 'stone', 4);
+    inventory = consumed.inventory;
+    const newFire: CampfireData = {
+      id: `cf_${Date.now()}`,
+      x: px,
+      y: groundHeightAt(px, pz),
+      z: pz,
+      stage: 'stones',
+      fuel: 0,
+      hasGrill: false,
+      cooking: null,
+    };
+    campfires = [...campfires, newFire];
+    campfireVis.sync(campfires);
+    hands.triggerAction('build');
+    audio.playStoneClink();
+    showToast('Arranged stones in a circle! Press E to add 3 Branches & 2 Dry Leaves.');
+    syncHandsEquipped();
+    saveProgress(true);
+    pushHud();
+  };
+
+  const handlePrimaryAction = () => {
+    if (phase !== 'playing' || inventoryOpen) return;
+    audio.unlock();
+
+    if (isSeated) {
+      isSeated = false;
+      playerPos.copy(seatReturnPos);
+      showToast('Stood up.');
+      pushHud();
+      return;
+    }
+
+    const eq = getEquippedItem();
+    camera.getWorldDirection(_camDir);
+
+    // 1. Stone Axe: Chop nearby driftwood log
+    if (eq === 'stone_axe') {
+      hands.triggerAction('chop');
+      const target = world.choppables.find(
+        (c) => c.hp > 0 && c.pos.distanceTo(playerPos) < 3.4,
+      );
+      if (target) {
+        target.hp -= 1;
+        audio.playChopWood();
+        inventory = addItem(inventory, 'firewood', 1);
+        if (target.hp <= 0) {
+          target.mesh.visible = false;
+          target.respawnTimer = 180;
+          inventory = addItem(inventory, 'branch', 2);
+          showToast('Chopped driftwood log into Split Firewood & Small Branches!');
+        } else {
+          showToast(`Chopped Split Firewood (+1).`);
+        }
+        syncHandsEquipped();
+        pushHud();
+      } else {
+        audio.playFishingCast();
+      }
+      return;
+    }
+
+    // 2. Small Knife: Carve roasting stick or prepare coconut
+    if (eq === 'small_knife') {
+      hands.triggerAction('carve');
+      if (getItemCount(inventory, 'branch') >= 1) {
+        inventory = consumeItem(inventory, 'branch', 1).inventory;
+        inventory = addItem(inventory, 'roasting_stick', 1);
+        audio.playPickup();
+        showToast('Carved a Wooden Roasting Stick from a branch.');
+        syncHandsEquipped();
+        pushHud();
+      } else {
+        showToast('Collect a Small Branch to carve a roasting stick.');
+      }
+      return;
+    }
+
+    // 3. Fire Starter: Spark nearest campfire
+    if (eq === 'fire_starter') {
+      hands.triggerAction('strike_fire');
+      audio.playSparkFire();
+      const nearFire = campfires.find(
+        (c) => Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 3.8,
+      );
+      if (nearFire) {
+        if (nearFire.stage === 'kindling') {
+          const res = advanceCampfireConstruction(nearFire, inventory, 'fire_starter');
+          campfires = campfires.map((c) => (c.id === nearFire.id ? res.campfire : c));
+          campfireVis.sync(campfires);
+          campfiresLitCount++;
+          saveProgress(true);
+          showToast(res.message);
+          pushHud();
+        } else if (nearFire.stage === 'stones') {
+          showToast('Add 3 Branches & 2 Dry Leaves first (press E on stone ring).');
+        } else {
+          showToast('Campfire is already glowing brightly.');
+        }
+      } else {
+        showToast('Move close to a kindled campfire to strike sparks.');
+      }
+      return;
+    }
+
+    // 4. Bamboo Fishing Rod: Cast / Hook / Reel
+    if (eq === 'fishing_rod') {
+      if (!fishing.rodRigged) {
+        showToast('Open Inventory [I] -> Craft to attach Fishing Line & Hook.');
+        return;
+      }
+      if (fishing.phase === 'idle') {
+        // Check ocean proximity & facing water
+        const probeX = playerPos.x + _camDir.x * 11;
+        const probeZ = playerPos.z + _camDir.z * 11;
+        const probeH = groundHeightAt(probeX, probeZ);
+        if (!isNearOceanShore(playerPos.x, playerPos.z) && probeH > WATER_LEVEL + 0.1) {
+          showToast('Walk down to the sandy beach and face the ocean to cast.');
+          return;
+        }
+        hands.triggerAction('cast');
+        audio.playFishingCast();
+        fishing.phase = 'casting';
+        fishing.timer = 0.55;
+        fishing.bobberX = playerPos.x + _camDir.x * 10.5;
+        fishing.bobberZ = playerPos.z + _camDir.z * 10.5;
+        fishing.bobberY = WATER_LEVEL;
+        fishing.reelProgress = 0;
+        fishing.hookedFish = null;
+        showToast('Cast line into the waves... wait for a bite.');
+        pushHud();
+      } else if (fishing.phase === 'waiting') {
+        fishing.phase = 'idle';
+        showToast('Reeled line back in.');
+        pushHud();
+      } else if (fishing.phase === 'biting') {
+        fishing.phase = 'reeling';
+        fishing.hookedFish = pickRandomFish(Math.random());
+        fishing.reelProgress = 0.18;
+        audio.playWaterSplash(true);
+        showToast('Fish hooked! Hold Left Click to reel it in!');
+        pushHud();
+      } else if (fishing.phase === 'reeling') {
+        fishing.reelProgress = Math.min(1, fishing.reelProgress + 0.14);
+        audio.playReelClick();
+      }
+      return;
+    }
+
+    // 5. Fetch Stick: Throw for Bodie!
+    if (eq === 'fetch_stick') {
+      hands.triggerAction('throw');
+      audio.playFishingCast();
+      _tempPos.copy(playerPos);
+      _tempPos.y += EYE_HEIGHT - 0.15;
+      dog.throwFetchStick(_tempPos, _camDir);
+      showToast('Threw stick — Bodie is bounding after it!');
+      pushHud();
+      return;
+    }
+
+    // 6. Stone: Place circular ring for campfire
+    if (eq === 'stone') {
+      buildCampfireAtFeet();
+      return;
+    }
+
+    // 7. Cooking Grill: Place on nearest lit campfire
+    if (eq === 'cooking_grill') {
+      const nearFire = campfires.find(
+        (c) => Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 3.6,
+      );
+      if (nearFire && !nearFire.hasGrill) {
+        inventory = consumeItem(inventory, 'cooking_grill', 1).inventory;
+        campfires = campfires.map((c) => (c.id === nearFire.id ? { ...c, hasGrill: true } : c));
+        campfireVis.sync(campfires);
+        hands.triggerAction('build');
+        audio.playStoneClink();
+        showToast('Set up the Campfire Grill Rack over the flames!');
+        syncHandsEquipped();
+        saveProgress(true);
+        pushHud();
+      } else {
+        showToast('Stand near a campfire to set up the Grill Rack.');
+      }
+      return;
+    }
+
+    // 8. Roasting Stick: Skewer a raw fish & hold over flames!
+    if (eq === 'roasting_stick') {
+      const nearLit = campfires.find(
+        (c) => c.stage === 'lit' && Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 3.6,
+      );
+      if (!handRoastFish) {
+        const rawSlot = inventory.find((s) => isRawFish(s.id));
+        if (!rawSlot) {
+          showToast('Catch a fish first to roast on your wooden stick.');
+          return;
+        }
+        inventory = consumeItem(inventory, rawSlot.id, 1).inventory;
+        handRoastFish = rawSlot.id;
+        handRoastProgress = 0;
+        syncHandsEquipped();
+        showToast(
+          nearLit
+            ? `Skewered ${ITEM_CATALOG[rawSlot.id].name} — hold steady over the flames!`
+            : `Skewered ${ITEM_CATALOG[rawSlot.id].name}. Stand beside a lit campfire to roast it.`,
+        );
+        pushHud();
+      } else if (handRoastProgress >= 1) {
+        const cookedId = ITEM_CATALOG[handRoastFish].cookedId!;
+        inventory = addItem(inventory, cookedId, 1);
+        handRoastFish = null;
+        handRoastProgress = 0;
+        audio.playPickup();
+        syncHandsEquipped();
+        showToast(`Collected ${ITEM_CATALOG[cookedId].name}!`);
+        pushHud();
+      } else {
+        showToast('Keep holding the stick near the campfire flames until golden brown.');
+      }
+      return;
+    }
+
+    // 9. Holding Raw Fish -> Place directly on nearby lit campfire / grill
+    if (eq && isRawFish(eq)) {
+      const nearLit = campfires.find(
+        (c) => c.stage === 'lit' && Math.hypot(c.x - playerPos.x, c.z - playerPos.z) < 3.6,
+      );
+      if (!nearLit) {
+        showToast('Bring raw fish to a lit campfire to cook it.');
+        return;
+      }
+      const res = startCookingOnCampfire(nearLit, eq, nearLit.hasGrill ? 'grill' : 'direct');
+      if (!res.ok) {
+        showToast(res.reason || 'Cannot cook right now.');
+        return;
+      }
+      inventory = consumeItem(inventory, eq, 1).inventory;
+      campfires = campfires.map((c) => (c.id === nearLit.id ? res.campfire : c));
+      campfireVis.sync(campfires);
+      hands.triggerAction('build');
+      showToast(`Placed ${ITEM_CATALOG[eq].name} over the campfire!`);
+      syncHandsEquipped();
+      pushHud();
+      return;
+    }
+
+    // 10. Holding Edible Food (Cooked Fish or Coconut) -> Eat!
+    if (eq && isEdibleFood(eq)) {
+      const def = ITEM_CATALOG[eq];
+      inventory = consumeItem(inventory, eq, 1).inventory;
+      energy = Math.min(100, energy + (def.energyRestore ?? 25));
+      comfort = Math.min(100, comfort + 12);
+      hands.triggerAction('eat');
+      audio.playEatCrunch();
+      showToast(`Ate ${def.name} (+${def.energyRestore ?? 25} Energy).`);
+      syncHandsEquipped();
+      pushHud();
+      return;
+    }
+  };
+
+  const handleSecondaryAction = () => {
+    if (phase !== 'playing' || inventoryOpen) return;
+    audio.unlock();
+
+    if (isSeated) {
+      isSeated = false;
+      playerPos.copy(seatReturnPos);
+      showToast('Stood up.');
+      pushHud();
+      return;
+    }
+
+    // If fishing, reel back line
+    if (fishing.phase !== 'idle') {
+      fishing.phase = 'idle';
+      fishing.hookedFish = null;
+      showToast('Reeled line back in.');
+      pushHud();
+      return;
+    }
+
+    // If looking near dog with food, feed dog!
+    const dogDist = Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z);
+    if (dogDist < 3.4) {
+      const foodSlot = inventory.find((s) => isEdibleFood(s.id) || isRawFish(s.id));
+      if (foodSlot) {
+        inventory = consumeItem(inventory, foodSlot.id, 1).inventory;
+        dog.feedDog();
+        hands.triggerAction('pet');
+        audio.playDogBark(1);
+        audio.playEatCrunch();
+        showToast(`Fed ${ITEM_CATALOG[foodSlot.id].name} to Bodie! He loves it.`);
+        syncHandsEquipped();
+        pushHud();
+        return;
+      }
+    }
+
+    // Otherwise right-click quick-builds or advances campfire at feet!
+    buildCampfireAtFeet();
+  };
+
+  // --- Context Interaction Scanner (populates [E] prompt cleanly!) ---
+  const computeContextInteraction = () => {
+    activePrompt = null;
+    activeInteractFn = null;
+    if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+
+    if (isSeated) {
+      activePrompt = { key: 'E', label: 'Stand Up', targetType: 'chair' };
+      activeInteractFn = () => {
+        isSeated = false;
+        playerPos.copy(seatReturnPos);
+        pushHud();
+      };
+      return;
+    }
+
+    camera.getWorldDirection(_camDir);
+    const eyeY = playerPos.y + EYE_HEIGHT;
+    let bestScore = Infinity;
+
+    const consider = (
+      pos: THREE.Vector3,
+      maxDist: number,
+      prompt: InteractionPrompt,
+      fn: () => void,
+      minDot = 0.42,
+      scoreBias = 0,
+    ) => {
+      const dx = pos.x - playerPos.x;
+      const dy = pos.y - eyeY;
+      const dz = pos.z - playerPos.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d > maxDist) return;
+      const dot = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / Math.max(0.001, d);
+      if (dot < minDot && d > 1.35) return;
+      const score = d - dot * 1.65 + scoreBias;
+      if (score < bestScore) {
+        bestScore = score;
+        activePrompt = prompt;
+        activeInteractFn = fn;
+      }
+    };
+
+    // 1. Dog Companion (Pet or Feed)
+    const dogPos = _tempPos.set(dog.state.x, dog.state.y + 0.65, dog.state.z);
+    const eq = getEquippedItem();
+    const canFeedEquipped = eq && (isEdibleFood(eq) || isRawFish(eq));
+    consider(
+      dogPos.clone(),
+      3.3,
+      {
+        key: 'E',
+        label: canFeedEquipped ? `Feed Bodie (${ITEM_CATALOG[eq!].name})` : 'Pet Bodie',
+        sublabel: 'Right-Click to feed fish · [C] Call',
+        targetType: 'dog',
+      },
+      () => {
+        if (canFeedEquipped && eq) {
+          inventory = consumeItem(inventory, eq, 1).inventory;
+          dog.feedDog();
+          hands.triggerAction('pet');
+          audio.playDogBark(1);
+          audio.playEatCrunch();
+          showToast(`Fed ${ITEM_CATALOG[eq].name} to Bodie!`);
+          syncHandsEquipped();
+        } else {
+          dog.petDog();
+          hands.triggerAction('pet');
+          audio.playDogBark(1);
+          comfort = Math.min(100, comfort + 8);
+          showToast('Bodie leans into your hand and wags his tail happily.');
+        }
+        pushHud();
+      },
+    );
+
+    // 2. Campfires (Advance Stage / Cook Fish / Collect Cooked Fish / Sit beside fire)
+    for (const cf of campfires) {
+      const cfPos = new THREE.Vector3(cf.x, cf.y + 0.45, cf.z);
+      let label = 'Tend Campfire';
+      let sublabel: string | undefined;
+
+      if (cf.stage === 'stones') {
+        label = 'Place Branches & Dry Leaves';
+        sublabel = 'Needs 3 Branches + 2 Dry Leaves';
+      } else if (cf.stage === 'kindling') {
+        label = 'Ignite Campfire';
+        sublabel = 'Uses Fire Starter';
+      } else if (cf.cooking?.done) {
+        const cookedId = ITEM_CATALOG[cf.cooking.fishId].cookedId!;
+        label = `Collect ${ITEM_CATALOG[cookedId].name}`;
+        sublabel = 'Ready to eat!';
+      } else if (cf.cooking) {
+        label = `Cooking ${ITEM_CATALOG[cf.cooking.fishId].name} (${Math.round(cf.cooking.progress * 100)}%)`;
+        sublabel = 'Press E to sit by the fire';
+      } else if (eq && isRawFish(eq)) {
+        label = `Cook ${ITEM_CATALOG[eq].name}`;
+        sublabel = cf.hasGrill ? 'On Campfire Grill' : 'Over Open Flames';
+      } else if (eq === 'cooking_grill' && !cf.hasGrill) {
+        label = 'Set Up Campfire Grill Rack';
+      } else {
+        label = 'Sit Beside Campfire';
+        sublabel = getItemCount(inventory, 'firewood') > 0 ? 'Right-Click to add Firewood' : 'Watch the waves & warmth';
+      }
+
+      consider(cfPos, 3.6, { key: 'E', label, sublabel, targetType: 'campfire' }, () => {
+        if (cf.stage === 'stones' || cf.stage === 'kindling') {
+          const res = advanceCampfireConstruction(cf, inventory, getEquippedItem());
+          if (res.changed) {
+            campfires = campfires.map((c) => (c.id === cf.id ? res.campfire : c));
+            inventory = res.inventory;
+            campfireVis.sync(campfires);
+            if (res.campfire.stage === 'lit') {
+              campfiresLitCount++;
+              hands.triggerAction('strike_fire');
+              audio.playSparkFire();
+            } else {
+              hands.triggerAction('build');
+              audio.playStoneClink();
+            }
+            saveProgress(true);
+          }
+          showToast(res.message);
+          syncHandsEquipped();
+          pushHud();
+          return;
+        }
+
+        if (cf.cooking?.done) {
+          const cookedId = ITEM_CATALOG[cf.cooking.fishId].cookedId!;
+          inventory = addItem(inventory, cookedId, 1);
+          campfires = campfires.map((c) => (c.id === cf.id ? { ...c, cooking: null } : c));
+          campfireVis.sync(campfires);
+          hands.triggerAction('pickup');
+          audio.playPickup();
+          showToast(`Collected ${ITEM_CATALOG[cookedId].name}!`);
+          syncHandsEquipped();
+          pushHud();
+          return;
+        }
+
+        if (!cf.cooking && eq && isRawFish(eq)) {
+          const res = startCookingOnCampfire(cf, eq, cf.hasGrill ? 'grill' : 'direct');
+          if (res.ok) {
+            inventory = consumeItem(inventory, eq, 1).inventory;
+            campfires = campfires.map((c) => (c.id === cf.id ? res.campfire : c));
+            campfireVis.sync(campfires);
+            hands.triggerAction('build');
+            showToast(`Cooking ${ITEM_CATALOG[eq].name} over the flames.`);
+            syncHandsEquipped();
+            pushHud();
+            return;
+          }
+        }
+
+        if (eq === 'cooking_grill' && !cf.hasGrill) {
+          inventory = consumeItem(inventory, 'cooking_grill', 1).inventory;
+          campfires = campfires.map((c) => (c.id === cf.id ? { ...c, hasGrill: true } : c));
+          campfireVis.sync(campfires);
+          hands.triggerAction('build');
+          audio.playStoneClink();
+          showToast('Placed Campfire Grill Rack over the fire.');
+          syncHandsEquipped();
+          pushHud();
+          return;
+        }
+
+        // Sit beside the crackling campfire facing the flames & sunset!
+        const seat = campfireVis.getSeatPos(cf.id);
+        if (seat) {
+          seatReturnPos.copy(playerPos);
+          playerPos.set(seat.x, seat.y - EYE_HEIGHT + 0.55, seat.z);
+          playerYaw = Math.atan2(cf.x - seat.x, cf.z - seat.z);
+          playerPitch = -0.06;
+          isSeated = true;
+          comfort = Math.min(100, comfort + 18);
+          showToast('Sitting warmly beside the campfire. Press E to stand.');
+          pushHud();
+        }
+      });
+    }
+
+    // 3. Cosy Wooden House Interactables (Door, Lamps, Bed, Storage, Chair)
+    for (const hi of house.interactables) {
+      let label = hi.label;
+      let sublabel: string | undefined;
+      if (hi.id === 'house_door') {
+        label = houseState.doorOpen ? 'Close Wooden Door' : 'Open Wooden Door';
+      } else if (hi.id === 'house_lamp') {
+        label = houseState.interiorLampOn ? 'Turn Off Oil Lamp' : 'Light Interior Oil Lamp';
+      } else if (hi.id === 'porch_lamp') {
+        label = houseState.porchLampOn ? 'Turn Off Porch Lantern' : 'Light Porch Lantern';
+      } else if (hi.id === 'house_bed') {
+        label = 'Rest in Bed Until Sunrise';
+        sublabel = 'Restores Energy & advances to Day ' + (day + 1);
+      } else if (hi.id === 'house_storage') {
+        label = 'Open Storage & Crafting';
+      } else if (hi.id === 'house_chair') {
+        label = 'Sit by the Ocean Window';
+      } else if (hi.id === 'patio_radio') {
+        const rs = radio.getSnapshot();
+        label = rs.isPlaying ? 'Tune Patio Tamil Radio' : 'Play Patio Tamil Radio';
+        sublabel = rs.isPlaying && rs.currentStation ? `Playing: ${rs.currentStation.name}` : 'Real live Tamil & world music';
+      }
+
+      const maxDist = hi.id === 'house_door' ? 4.2 : hi.id === 'house_chair' ? 2.15 : hi.id === 'patio_radio' ? 3.4 : 3.0;
+      const minDot = hi.id === 'house_chair' ? 0.78 : hi.id === 'house_door' ? 0.52 : 0.48;
+      const scoreBias = hi.id === 'house_door' ? -0.9 : hi.id === 'patio_radio' ? -0.45 : hi.id === 'house_chair' ? 0.65 : 0;
+
+      consider(hi.worldPos, maxDist, { key: 'E', label, sublabel, targetType: hi.type }, () => {
+        if (hi.id === 'house_door') {
+          houseState.doorOpen = !houseState.doorOpen;
+          hands.triggerAction('pickup');
+          audio.playDoorToggle();
+          saveProgress(true);
+        } else if (hi.id === 'house_lamp') {
+          houseState.interiorLampOn = !houseState.interiorLampOn;
+          hands.triggerAction('pickup');
+          audio.playPickup();
+          saveProgress(true);
+        } else if (hi.id === 'porch_lamp') {
+          houseState.porchLampOn = !houseState.porchLampOn;
+          hands.triggerAction('pickup');
+          audio.playPickup();
+          saveProgress(true);
+        } else if (hi.id === 'house_bed') {
+          day += 1;
+          timeOfDay = 6.75; // Golden morning sunrise!
+          energy = 100;
+          comfort = 100;
+          weather = Math.random() < 0.72 ? 'sunny' : 'cloudy';
+          saveProgress(true);
+          showToast(`Good morning — Day ${day} begins with a warm sunrise.`);
+        } else if (hi.id === 'house_storage') {
+          toggleInventory();
+        } else if (hi.id === 'house_chair') {
+          seatReturnPos.copy(playerPos);
+          playerPos.set(house.chairSeatPos.x, HOUSE_FLOOR_Y - 0.48, house.chairSeatPos.z);
+          playerYaw = Math.PI; // Facing South (+Z) straight out the ocean window!
+          playerPitch = -0.02;
+          isSeated = true;
+          comfort = Math.min(100, comfort + 15);
+          showToast('Relaxing by the ocean window. Press E or move to stand.');
+        } else if (hi.id === 'patio_radio') {
+          hands.triggerAction('pickup');
+          toggleRadio();
+        }
+        pushHud();
+      }, minDot, scoreBias);
+    }
+
+    // 4. World Ground Pickups (Branches, Dry Leaves, Stones, Firewood, Coconuts)
+    for (const p of world.pickups) {
+      if (p.collected) continue;
+      consider(
+        p.pos,
+        2.9,
+        { key: 'E', label: `Collect ${p.label}`, targetType: 'pickup' },
+        () => {
+          p.collected = true;
+          p.mesh.visible = false;
+          p.respawnTimer = 160;
+          inventory = addItem(inventory, p.itemId, p.itemId === 'stone' || p.itemId === 'branch' ? 2 : 1);
+          hands.triggerAction('pickup');
+          audio.playPickup();
+          syncHandsEquipped();
+          showToast(`Collected ${p.label}.`);
+          pushHud();
+        },
+      );
+    }
+
+    // 5. Choppable Driftwood hint
+    for (const ch of world.choppables) {
+      if (ch.hp <= 0) continue;
+      consider(
+        ch.pos,
+        3.2,
+        {
+          key: 'LMB',
+          label: eq === 'stone_axe' ? 'Chop Driftwood for Firewood' : 'Driftwood Log (Equip Stone Axe [1])',
+          targetType: 'tree',
+        },
+        () => {
+          if (eq === 'stone_axe') handlePrimaryAction();
+          else {
+            equippedSlot = 0;
+            syncHandsEquipped();
+            handlePrimaryAction();
+          }
+        },
+      );
+    }
+
+    // 6. Freshwater Spring / Pool Refresh
+    for (const spot of FRESHWATER_SPOTS) {
+      const d = Math.hypot(playerPos.x - spot.x, playerPos.z - spot.z);
+      if (d < spot.radius + 2.2) {
+        consider(
+          new THREE.Vector3(spot.x, spot.waterY, spot.z),
+          spot.radius + 2.5,
+          { key: 'E', label: `Drink Cool Water (${spot.name})`, targetType: 'freshwater' },
+          () => {
+            energy = Math.min(100, energy + 15);
+            comfort = Math.min(100, comfort + 10);
+            hands.triggerAction('eat');
+            audio.playWaterSplash(false);
+            showToast(`Drank cool freshwater from ${spot.name}.`);
+            pushHud();
+          },
+        );
+      }
+    }
+  };
+
+  // --- Event Listeners ---
+  const onKeyDown = (e: KeyboardEvent) => {
+    const code = e.code;
+    const isTyping =
+      e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+
+    if (phase === 'title') {
+      if (code === 'Enter' || code === 'Space') {
+        e.preventDefault();
+        startGame(false);
+      }
+      return;
+    }
+
+    if (code === 'Escape') {
+      e.preventDefault();
+      if (radioOpen) {
+        toggleRadio();
+      } else if (inventoryOpen) {
+        toggleInventory();
+      } else if (phase === 'playing') {
+        pauseGame();
+      } else if (phase === 'paused') {
+        resumeGame();
+      }
+      return;
+    }
+
+    if (isTyping) return;
+
+    if (code === 'KeyP') {
+      if (phase === 'playing' && !inventoryOpen && !radioOpen) pauseGame();
+      else if (phase === 'paused') resumeGame();
+      return;
+    }
+
+    if (code === 'KeyM') {
+      toggleMute();
+      return;
+    }
+
+    if (phase !== 'playing') return;
+
+    if (code === 'KeyI') {
+      e.preventDefault();
+      toggleInventory();
+      return;
+    }
+
+    if (code === 'KeyR') {
+      e.preventDefault();
+      toggleRadio();
+      return;
+    }
+
+    if (inventoryOpen || radioOpen) return;
+
+    if (!keys.has(code)) {
+      if (code === 'Space') {
+        e.preventDefault();
+        if (isSeated) {
+          isSeated = false;
+          playerPos.copy(seatReturnPos);
+        } else {
+          jumpBufferTimer = 0.14;
+        }
+      } else if (code === 'KeyE') {
+        audio.unlock();
+        if (activeInteractFn) {
+          activeInteractFn();
+        }
+      } else if (code === 'KeyF') {
+        // Cycle hotbar slot cleanly
+        equippedSlot = (equippedSlot + 1) % 8;
+        syncHandsEquipped();
+        pushHud();
+      } else if (code === 'KeyC') {
+        callDog();
+      } else if (code.startsWith('Digit')) {
+        const num = parseInt(code.slice(5), 10);
+        if (num >= 1 && num <= 8) {
+          equippedSlot = num - 1;
+          syncHandsEquipped();
+          pushHud();
+        }
+      }
+    }
+    keys.add(code);
+  };
+
+  const onKeyUp = (e: KeyboardEvent) => {
+    keys.delete(e.code);
+    // Variable jump height cut on early Space release
+    if (e.code === 'Space' && playerVelY > 1.8) {
+      playerVelY *= 0.55;
+    }
+  };
+
+  const onMouseMove = (e: MouseEvent) => {
+    if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+    if (pointerLocked || isDraggingLook) {
+      // Guard against Chromium PointerLock synthetic cursor-jump spikes (> 180px in one event)
+      if (Math.abs(e.movementX) > 220 || Math.abs(e.movementY) > 220) return;
+      const mx = THREE.MathUtils.clamp(e.movementX, -85, 85);
+      const my = THREE.MathUtils.clamp(e.movementY, -85, 85);
+      const sens = 0.0022;
+      playerYaw -= mx * sens;
+      playerPitch = THREE.MathUtils.clamp(playerPitch - my * sens, -1.32, 1.32);
+      lookDeltaX += mx;
+      lookDeltaY += my;
+    }
+  };
+
+  const onMouseDown = (e: MouseEvent) => {
+    if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+    if (e.target !== renderer.domElement) return;
+    audio.unlock();
+
+    if (!pointerLocked) {
+      requestLock();
+      isDraggingLook = true;
+    }
+
+    if (e.button === 0) {
+      mouseDownLeft = true;
+      handlePrimaryAction();
+    } else if (e.button === 2) {
+      mouseDownRight = true;
+      handleSecondaryAction();
+    }
+  };
+
+  const onMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) mouseDownLeft = false;
+    if (e.button === 2) mouseDownRight = false;
+    isDraggingLook = false;
+  };
+
+  const onContextMenu = (e: MouseEvent) => {
+    if (phase === 'playing') e.preventDefault();
+  };
+
+  const onWheel = (e: WheelEvent) => {
+    if (phase !== 'playing' || inventoryOpen || radioOpen) return;
+    equippedSlot = (equippedSlot + (e.deltaY > 0 ? 1 : 7)) % 8;
+    syncHandsEquipped();
+    pushHud();
+  };
+
+  const onPointerLockChange = () => {
+    pointerLocked = document.pointerLockElement === renderer.domElement;
+    pushHud();
+  };
+
+  const onWindowBlur = () => {
+    clearInputs();
+  };
+
+  const onVisibilityChange = () => {
+    if (document.hidden) clearInputs();
+  };
+
+  const onResize = () => {
+    const w = container.clientWidth || window.innerWidth;
+    const h = Math.max(1, container.clientHeight || window.innerHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  };
+
+  const onContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('mousedown', onMouseDown);
+  window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('contextmenu', onContextMenu);
+  window.addEventListener('wheel', onWheel, { passive: true });
+  document.addEventListener('pointerlockchange', onPointerLockChange);
+  window.addEventListener('blur', onWindowBlur);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('resize', onResize);
+  renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
+  // --- HUD Snapshot Emitter (throttled outside 60Hz loop!) ---
+  let lastHudPush = 0;
+  const pushHud = () => {
+    const hotbar = getHotbarSlots(inventory);
+    // yaw = 0 faces -Z (North / Mountain), yaw = PI faces +Z (South / Ocean)
+    const heading = (((-THREE.MathUtils.radToDeg(playerYaw)) % 360) + 360) % 360;
+    onHudUpdate({
+      phase,
+      pointerLocked,
+      day,
+      timeOfDay,
+      timeLabel: formatTimeOfDay(timeOfDay),
+      period: getTimePeriod(timeOfDay),
+      weather,
+      energy: Math.round(energy),
+      comfort: Math.round(comfort),
+      equippedSlot,
+      hotbar,
+      inventory,
+      prompt: activePrompt,
+      dogBehavior: dog.state.behavior,
+      dogHappiness: Math.round(dog.state.happiness),
+      dogDistance: Math.round(Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z)),
+      fishingPhase: fishing.phase,
+      fishingReelProgress: Math.round(fishing.reelProgress * 100),
+      rodRigged: fishing.rodRigged,
+      isSeated,
+      roastingProgress: handRoastFish ? Math.round(handRoastProgress * 100) : null,
+      toast: toastText,
+      fishCaughtCount,
+      campfiresLitCount,
+      muted: audio.isMuted(),
+      inventoryOpen,
+      radioOpen,
+      radio: radio.getSnapshot(),
+      playerHeadingDeg: Math.round(heading),
+      hasSavedGame: checkHasSavedGame(),
+    });
+  };
+
+  // --- Collision & Floor Elevation Resolver ---
+  const resolvePlayerPosition = (nextX: number, nextZ: number) => {
+    const playerRad = 0.4;
+
+    // 1. House Wall Colliders (respecting open/closed front door!)
+    for (const box of house.colliders) {
+      if (box.isDoor && houseState.doorOpen) continue;
+      const closestX = Math.max(box.minX, Math.min(nextX, box.maxX));
+      const closestZ = Math.max(box.minZ, Math.min(nextZ, box.maxZ));
+      const dx = nextX - closestX;
+      const dz = nextZ - closestZ;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < playerRad * playerRad) {
+        const d = Math.sqrt(distSq) || 0.001;
+        nextX = closestX + (dx / d) * playerRad;
+        nextZ = closestZ + (dz / d) * playerRad;
+      }
+    }
+
+    // 2. Tree & Large Boulder Obstacles
+    for (const obs of world.obstacles) {
+      const dx = nextX - obs.x;
+      const dz = nextZ - obs.z;
+      const minD = obs.radius + playerRad;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minD * minD) {
+        const d = Math.sqrt(dSq) || 0.001;
+        nextX = obs.x + (dx / d) * minD;
+        nextZ = obs.z + (dz / d) * minD;
+      }
+    }
+
+    // 3. Keep player out of deep swim-off ocean (can wade ankle/knee deep in shallows!)
+    const h = groundHeightAt(nextX, nextZ);
+    if (h < -0.55) {
+      const dist = Math.hypot(nextX, nextZ) || 1;
+      nextX -= (nextX / dist) * 0.25;
+      nextZ -= (nextZ / dist) * 0.25;
+    }
+
+    return { x: nextX, z: nextZ };
+  };
+
+  const getWalkableFloorY = (x: number, z: number): number => {
+    // Inside wooden house & elevated front porch
+    if (
+      Math.abs(x - HOUSE_CENTER.x) <= HOUSE_HALF_W + 0.1 &&
+      z >= HOUSE_CENTER.z - HOUSE_HALF_D - 0.1 &&
+      z <= HOUSE_CENTER.z + HOUSE_HALF_D + 2.45
+    ) {
+      return HOUSE_FLOOR_Y;
+    }
+    // Front porch wooden stairs ramp smoothly down to sandy trail
+    if (
+      Math.abs(x - HOUSE_CENTER.x) <= 1.35 &&
+      z > HOUSE_CENTER.z + HOUSE_HALF_D + 2.45 &&
+      z <= HOUSE_CENTER.z + HOUSE_HALF_D + 4.1
+    ) {
+      const t = (z - (HOUSE_CENTER.z + HOUSE_HALF_D + 2.45)) / 1.65;
+      const gY = groundHeightAt(x, z);
+      return THREE.MathUtils.lerp(HOUSE_FLOOR_Y, gY, t);
+    }
+    return Math.max(-0.45, groundHeightAt(x, z));
+  };
+
+  // --- Main Simulation Tick ---
+  let simTime = 0;
+  let lastWallTime = performance.now();
+  let frameId = 0;
+  let disposed = false;
+
+  const afterDraw = (cb: () => void) => {
+    if (disposed) return;
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        frameId = window.setTimeout(cb, 80);
+      }
+    };
+    frameId = window.setTimeout(poll, 5);
+  };
+
+  const tick = () => {
+    if (disposed) return;
+    const now = performance.now();
+    const rawDt = (now - lastWallTime) / 1000;
+    lastWallTime = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    if (phase !== 'paused') {
+      simTime += dt;
+    }
+
+    if (toastTimer > 0) {
+      toastTimer -= dt;
+      if (toastTimer <= 0) {
+        toastText = null;
+      }
+    }
+
+    // Continuous 24-hour clock (~12 minutes per full 24h day when playing)
+    if (phase === 'playing') {
+      timeOfDay += dt * (24 / 720);
+      if (timeOfDay >= 24) {
+        timeOfDay -= 24;
+        day += 1;
+      }
+      // Natural gradual weather shifts
+      weatherTimer -= dt;
+      if (weatherTimer <= 0) {
+        weatherTimer = 140 + Math.random() * 140;
+        const r = Math.random();
+        weather = r < 0.55 ? 'sunny' : r < 0.78 ? 'cloudy' : r < 0.92 ? 'rain' : 'thunderstorm';
+      }
+    }
+
+    const isNight = timeOfDay >= 19.5 || timeOfDay < 5.75;
+    const period = getTimePeriod(timeOfDay);
+    const weatherProfile = getWeatherProfile(weather);
+
+    // Update Camera & Player Simulation
+    let moveSpeed = 0;
+    let isRunning = false;
+
+    if (phase === 'title') {
+      // Live World Panoramic Flyover showing sparkling ocean shoreline, cosy cottage, palms & lush green mountain!
+      hands.root.visible = false;
+      const sweep = simTime * 0.12;
+      const camX = Math.sin(sweep) * 26 + 22;
+      const camZ = 48 + Math.cos(sweep * 0.7) * 8;
+      const camY = 13.5 + Math.sin(sweep * 0.5) * 1.8;
+      camera.position.set(camX, camY, camZ);
+      camera.lookAt(HOUSE_CENTER.x - 2, HOUSE_FLOOR_Y + 3.6, HOUSE_CENTER.z - 8);
+    } else {
+      hands.root.visible = true;
+
+      if (phase === 'playing' && !inventoryOpen && !radioOpen) {
+        const fwdIn =
+          (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
+          (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+        const sideIn =
+          (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
+          (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+
+        // Stand up smoothly if player begins walking while seated
+        if (isSeated && (fwdIn !== 0 || sideIn !== 0)) {
+          isSeated = false;
+          playerPos.copy(seatReturnPos);
+        }
+
+        // First-Person Movement (WASD / Arrows)
+        if (!isSeated) {
+
+          // Cancel fishing if player walks away
+          if ((fwdIn !== 0 || sideIn !== 0) && fishing.phase !== 'idle') {
+            fishing.phase = 'idle';
+            fishing.hookedFish = null;
+          }
+
+          _forward.set(-Math.sin(playerYaw), 0, -Math.cos(playerYaw));
+          _right.set(Math.cos(playerYaw), 0, -Math.sin(playerYaw));
+          _move.set(0, 0, 0).addScaledVector(_forward, fwdIn).addScaledVector(_right, sideIn);
+
+          isRunning = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && energy > 6;
+          if (_move.lengthSq() > 0.001) {
+            _move.normalize();
+            const speed = isRunning ? RUN_SPEED : WALK_SPEED;
+            const resolved = resolvePlayerPosition(
+              playerPos.x + _move.x * speed * dt,
+              playerPos.z + _move.z * speed * dt,
+            );
+            const moved = Math.hypot(resolved.x - playerPos.x, resolved.z - playerPos.z);
+            playerPos.x = resolved.x;
+            playerPos.z = resolved.z;
+            moveSpeed = moved / dt;
+
+            if (isRunning) {
+              energy = Math.max(4, energy - dt * 1.4);
+            }
+
+            // Distance-synced human footsteps!
+            if (isGrounded) {
+              stepDistAccum += moved;
+              const strideLen = isRunning ? 2.15 : 1.7;
+              if (stepDistAccum >= strideLen) {
+                stepDistAccum = 0;
+                audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
+              }
+            }
+          }
+
+          // Jump with Coyote Time & Input Buffering
+          if (isGrounded) coyoteTimer = 0.1;
+          else coyoteTimer = Math.max(0, coyoteTimer - dt);
+          jumpBufferTimer = Math.max(0, jumpBufferTimer - dt);
+
+          if (jumpBufferTimer > 0 && coyoteTimer > 0) {
+            playerVelY = JUMP_SPEED;
+            isGrounded = false;
+            coyoteTimer = 0;
+            jumpBufferTimer = 0;
+            audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
+          }
+
+          // Vertical physics & walkable floor clamping
+          const floorY = getWalkableFloorY(playerPos.x, playerPos.z);
+          playerVelY -= GRAVITY * dt;
+          playerPos.y += playerVelY * dt;
+          if (playerPos.y <= floorY) {
+            playerPos.y = floorY;
+            playerVelY = 0;
+            isGrounded = true;
+          } else {
+            isGrounded = false;
+          }
+        }
+
+        // Keyboard fallback look (Q / arrows when not using mouse) - kept subtle
+        if (keys.has('BracketLeft')) playerYaw += dt * 1.6;
+        if (keys.has('BracketRight')) playerYaw -= dt * 1.6;
+      }
+
+      // First-Person Camera Transform (ALWAYS first-person!)
+      camera.position.set(playerPos.x, playerPos.y + EYE_HEIGHT, playerPos.z);
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = playerYaw;
+      camera.rotation.x = playerPitch;
+      camera.rotation.z = 0;
+
+      // Update Fishing Mechanics
+      if (phase === 'playing') {
+        if (fishing.phase === 'casting') {
+          fishing.timer -= dt;
+          if (fishing.timer <= 0) {
+            fishing.phase = 'waiting';
+            fishing.biteTimer = 3.5 + Math.random() * 4.2;
+            audio.playWaterSplash(false);
+          }
+        } else if (fishing.phase === 'waiting') {
+          fishing.biteTimer -= dt;
+          if (fishing.biteTimer <= 0) {
+            fishing.phase = 'biting';
+            fishing.timer = 3.8; // Generous window to hook the fish!
+            audio.playWaterSplash(true);
+            showToast('A fish is biting! Click & hold Left Mouse to reel it in!');
+          }
+        } else if (fishing.phase === 'biting') {
+          fishing.timer -= dt;
+          if (fishing.timer <= 0) {
+            fishing.phase = 'waiting';
+            fishing.biteTimer = 3.2 + Math.random() * 3.5;
+            showToast('The fish nibbled and swam off — stay ready!');
+          }
+        } else if (fishing.phase === 'reeling') {
+          if (mouseDownLeft) {
+            fishing.reelProgress = Math.min(1, fishing.reelProgress + dt * 0.42);
+            // Pull bobber gently toward shore
+            fishing.bobberX = THREE.MathUtils.lerp(fishing.bobberX, playerPos.x, dt * 0.45);
+            fishing.bobberZ = THREE.MathUtils.lerp(fishing.bobberZ, playerPos.z, dt * 0.45);
+            if (simTime - lastReelSoundTime > 0.14) {
+              lastReelSoundTime = simTime;
+              audio.playReelClick();
+            }
+          } else {
+            fishing.reelProgress = Math.max(0.05, fishing.reelProgress - dt * 0.12);
+          }
+
+          if (fishing.reelProgress >= 1 && fishing.hookedFish) {
+            const caught = fishing.hookedFish;
+            inventory = addItem(inventory, caught, 1);
+            fishCaughtCount += 1;
+            fishing.phase = 'idle';
+            fishing.hookedFish = null;
+            fishing.reelProgress = 0;
+            audio.playCatchChime();
+            syncHandsEquipped();
+            saveProgress(true);
+            showToast(`Caught a ${ITEM_CATALOG[caught].name}! Added to your pouch.`);
+          }
+        }
+
+        // Update Campfires & Cooking Progression
+        let campfiresChanged = false;
+        let anyCookingNear = false;
+        let nearestLitDist = Infinity;
+        let nearestLitPos: THREE.Vector3 | null = null;
+
+        for (let i = 0; i < campfires.length; i++) {
+          let cf = campfires[i];
+          if (cf.stage === 'lit') {
+            const d = Math.hypot(cf.x - playerPos.x, cf.z - playerPos.z);
+            if (d < nearestLitDist) {
+              nearestLitDist = d;
+              nearestLitPos = new THREE.Vector3(cf.x, cf.y, cf.z);
+            }
+            // Gentle slow fuel burn
+            cf = { ...cf, fuel: Math.max(12, cf.fuel - dt * 0.08) };
+            if (cf.cooking) {
+              anyCookingNear = true;
+              const stepped = stepCookingProgress(cf, dt);
+              cf = stepped.campfire;
+              if (stepped.justFinished) {
+                const cookedId = ITEM_CATALOG[cf.cooking!.fishId].cookedId!;
+                showToast(`${ITEM_CATALOG[cookedId].name} is done cooking! Press E to collect.`);
+                audio.playCatchChime();
+              }
+            }
+            campfires[i] = cf;
+            campfiresChanged = true;
+          }
+        }
+        if (campfiresChanged) {
+          campfireVis.sync(campfires);
+        }
+
+        // Hand-held Roasting Stick Cooking Progression when standing near lit campfire!
+        const roastingOverFire =
+          getEquippedItem() === 'roasting_stick' && handRoastFish !== null && nearestLitDist < 3.6;
+        if (roastingOverFire && handRoastProgress < 1) {
+          anyCookingNear = true;
+          handRoastProgress = Math.min(1, handRoastProgress + dt * 0.16);
+          if (handRoastProgress >= 1) {
+            const cookedId = ITEM_CATALOG[handRoastFish!].cookedId!;
+            audio.playCatchChime();
+            showToast(`${ITEM_CATALOG[cookedId].name} is roasted! Left-click to collect.`);
+          }
+          syncHandsEquipped();
+        }
+
+        // Update First-Person 5-Fingered Hands
+        hands.update({
+          dt,
+          time: simTime,
+          moveSpeed,
+          isRunning,
+          isGrounded,
+          fishingPhase: fishing.phase,
+          roastingOverFire,
+          roastProgress: handRoastProgress,
+          lookDeltaX,
+          lookDeltaY,
+        });
+        lookDeltaX = 0;
+        lookDeltaY = 0;
+
+        // Update 3D Fishing Line & Bobber
+        hands.getRodTipWorldPos(_rodTip);
+        fishingVis.update({ fishing, rodTipPos: _rodTip, time: simTime, dt });
+
+        // Update Context [E] Interaction Prompt
+        computeContextInteraction();
+
+        // Update Dog Companion AI & Animation
+        dog.update({
+          dt,
+          time: simTime,
+          playerPos,
+          litCampfirePos: nearestLitPos,
+          porchSleepPos: house.porchSleepPos,
+          timeOfDay,
+          onBark: (dist) => audio.playDogBark(dist),
+          onFootstep: (dist) => audio.playDogFootstep(dist),
+          onFetchReturned: () => {
+            audio.playDogBark(1.2);
+            showToast('Bodie proudly dropped the stick at your feet!');
+          },
+        });
+
+        // Update Positional Environmental Audio
+        const distFromIslandCenter = Math.hypot(playerPos.x, playerPos.z);
+        const distToOcean = Math.max(0, 42 - distFromIslandCenter);
+        audio.updateAmbience({
+          dt,
+          distToOcean,
+          windStrength: weatherProfile.windStrength,
+          rainIntensity: weatherProfile.rainIntensity,
+          nearestFireDist: nearestLitDist,
+          isCookingNearFire: anyCookingNear,
+          period,
+          paused: false,
+        });
+        // Spatial volume attenuation for live Patio Radio based on player distance from porch radio!
+        const distToRadio = playerPos.distanceTo(house.radioWorldPos);
+        radio.updateSpatialDistance(distToRadio);
+      } else {
+        audio.updateAmbience({
+          dt,
+          distToOcean: 20,
+          windStrength: weatherProfile.windStrength,
+          rainIntensity: weatherProfile.rainIntensity,
+          nearestFireDist: 99,
+          isCookingNearFire: false,
+          period,
+          paused: true,
+        });
+      }
+    }
+
+    // Always animate atmosphere, ocean waves, palm wind, house door/lights, campfires (except frozen on pause)
+    if (phase !== 'paused') {
+      const atm = atmosphere.update({
+        time: simTime,
+        dt,
+        timeOfDay,
+        weather,
+        cameraPos: camera.position,
+        onThunder: () => audio.playThunder(),
+      });
+      world.updateWind(simTime, atm.windStrength, dt);
+      house.updateState(houseState, dt, isNight, radio.getSnapshot().isPlaying);
+      campfireVis.update(simTime, dt, isNight);
+      if (phase === 'title') {
+        dog.update({
+          dt,
+          time: simTime,
+          playerPos: new THREE.Vector3(0, 2, 24),
+          litCampfirePos: null,
+          porchSleepPos: house.porchSleepPos,
+          timeOfDay,
+          onBark: () => {},
+          onFootstep: () => {},
+          onFetchReturned: () => {},
+        });
+      }
+    }
+
+    renderer.render(scene, camera);
+
+    // Throttled HUD sync (~6 Hz) so React never reconciles at 60Hz
+    if (now - lastHudPush > 165) {
+      lastHudPush = now;
+      pushHud();
+    }
+
+    if (isSoftwareGl) {
+      afterDraw(tick);
+    } else {
+      frameId = requestAnimationFrame(tick);
+    }
+  };
+
+  // --- Public Engine API ---
+  const startGame = (loadSaved = false) => {
+    audio.unlock();
+    if (loadSaved) {
+      loadSavedGame();
+    } else {
+      // Fresh peaceful morning awakening inside the cozy wooden house!
+      day = 1;
+      timeOfDay = 8.0;
+      weather = 'sunny';
+      playerPos.set(0.0, HOUSE_FLOOR_Y, HOUSE_CENTER.z + 0.05);
+      playerYaw = Math.PI;
+      playerPitch = -0.04;
+      energy = 94;
+      comfort = 96;
+      isSeated = false;
+      inventory = createInitialInventory();
+      equippedSlot = 0;
+      houseState = { doorOpen: false, interiorLampOn: true, porchLampOn: true };
+      campfires = [];
+      campfireVis.sync(campfires);
+      syncHandsEquipped();
+    }
+    phase = 'playing';
+    inventoryOpen = false;
+    clearInputs();
+    setBodyState('playing');
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    showToast('Welcome to Island Life. Walk to the front door [E] to step onto the beach.', 4.5);
+    pushHud();
+  };
+
+  const pauseGame = () => {
+    if (phase !== 'playing') return;
+    phase = 'paused';
+    inventoryOpen = false;
+    radioOpen = false;
+    clearInputs();
+    releaseLock();
+    setBodyState('paused');
+    pushHud();
+  };
+
+  const resumeGame = () => {
+    if (phase !== 'paused') return;
+    phase = 'playing';
+    clearInputs();
+    setBodyState('playing');
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    pushHud();
+  };
+
+  const returnToTitle = () => {
+    saveProgress(true);
+    phase = 'title';
+    inventoryOpen = false;
+    radioOpen = false;
+    clearInputs();
+    releaseLock();
+    setBodyState('title');
+    pushHud();
+  };
+
+  const toggleInventory = () => {
+    if (phase !== 'playing') return;
+    inventoryOpen = !inventoryOpen;
+    if (inventoryOpen) radioOpen = false;
+    clearInputs();
+    if (inventoryOpen) {
+      releaseLock();
+    }
+    pushHud();
+  };
+
+  const toggleRadio = () => {
+    if (phase !== 'playing') return;
+    radioOpen = !radioOpen;
+    if (radioOpen) {
+      inventoryOpen = false;
+      releaseLock();
+      if (!radioLoadedOnce) {
+        radioLoadedOnce = true;
+        void radio.loadStations('', 'tamil');
+      }
+    }
+    clearInputs();
+    pushHud();
+  };
+
+  const selectHotbarSlot = (index: number) => {
+    if (index < 0 || index > 7) return;
+    equippedSlot = index;
+    syncHandsEquipped();
+    pushHud();
+  };
+
+  const craftRecipe = (recipeId: string) => {
+    const recipe = CRAFT_RECIPES.find((r) => r.id === recipeId);
+    if (!recipe) return;
+    const res = applyCraftRecipe(inventory, recipe);
+    if (!res.ok) {
+      showToast('Gather more island materials first.');
+      return;
+    }
+    inventory = res.inventory;
+    if (res.riggedRod) {
+      fishing.rodRigged = true;
+      showToast('Attached Braided Line & Hook to your Bamboo Fishing Rod!');
+    } else {
+      showToast(`Crafted ${recipe.name}!`);
+    }
+    audio.playPickup();
+    syncHandsEquipped();
+    saveProgress(true);
+    pushHud();
+  };
+
+  const useInventoryItem = (itemId: ItemId) => {
+    if (isEdibleFood(itemId)) {
+      const def = ITEM_CATALOG[itemId];
+      const res = consumeItem(inventory, itemId, 1);
+      if (!res.ok) return;
+      inventory = res.inventory;
+      energy = Math.min(100, energy + (def.energyRestore ?? 24));
+      comfort = Math.min(100, comfort + 10);
+      hands.triggerAction('eat');
+      audio.playEatCrunch();
+      showToast(`Ate ${def.name} (+${def.energyRestore ?? 24} Energy).`);
+      syncHandsEquipped();
+      pushHud();
+      return;
+    }
+
+    // Equip slot containing this item if in hotbar
+    const hotbar = getHotbarSlots(inventory);
+    const idx = hotbar.findIndex((s) => s?.id === itemId);
+    if (idx !== -1) {
+      equippedSlot = idx;
+      inventoryOpen = false;
+      syncHandsEquipped();
+      showToast(`Equipped ${ITEM_CATALOG[itemId].name}.`);
+      pushHud();
+    }
+  };
+
+  const setWeather = (w: WeatherType) => {
+    weather = w;
+    weatherTimer = 180;
+    pushHud();
+  };
+
+  const setTimeOfDay = (hour: number) => {
+    timeOfDay = ((hour % 24) + 24) % 24;
+    pushHud();
+  };
+
+  const toggleMute = () => {
+    audio.unlock();
+    const nextMuted = !audio.isMuted();
+    audio.setMuted(nextMuted);
+    radio.setMuted(nextMuted);
+    pushHud();
+  };
+
+  const resetSave = () => {
+    try {
+      window.localStorage.removeItem(SAVE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    startGame(false);
+    showToast('Started a fresh morning on the island.');
+  };
+
+  const callDog = () => {
+    audio.unlock();
+    dog.callDog(playerPos);
+    audio.playDogBark(Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z));
+    showToast('Called Bodie — he is trotting over!');
+    pushHud();
+  };
+
+  // Emit initial HUD state & start render loop
+  pushHud();
+  tick();
+
+  return {
+    startGame,
+    resumeGame,
+    pauseGame,
+    returnToTitle,
+    toggleInventory,
+    toggleRadio,
+    radioPlayStation: (station) => {
+      audio.unlock();
+      radio.playStation(station);
+      showToast(`Patio Radio: ${station.name}`);
+    },
+    radioTogglePlay: () => {
+      audio.unlock();
+      radio.togglePlay();
+    },
+    radioNext: () => {
+      audio.unlock();
+      radio.nextStation();
+    },
+    radioPrev: () => {
+      audio.unlock();
+      radio.prevStation();
+    },
+    radioSetVolume: (v) => radio.setVolume(v),
+    radioLoadStations: (q, cat) => {
+      void radio.loadStations(q, cat);
+    },
+    selectHotbarSlot,
+    craftRecipe,
+    useInventoryItem,
+    setWeather,
+    setTimeOfDay,
+    toggleMute,
+    saveProgress: () => saveProgress(false),
+    resetSave,
+    callDog,
+    buildCampfireAtFeet,
+    dispose: () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      releaseLock();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('wheel', onWheel);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      envTex.dispose();
+      textures.dispose();
+      atmosphere.dispose();
+      world.dispose();
+      house.dispose();
+      hands.dispose();
+      dog.dispose();
+      campfireVis.dispose();
+      fishingVis.dispose();
+      audio.dispose();
+      radio.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    },
+  };
+}

@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #0b161c;
+    color: #f4efe6;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-display {
+  font-family: 'Fraunces', Georgia, serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-text-shadow {
+  text-shadow: 0 1px 3px rgba(6, 14, 18, 0.85), 0 0 12px rgba(6, 14, 18, 0.45);
+}
+
+.hud-stroke {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2px rgba(8, 16, 20, 0.72);
+}
+
+/* Custom subtle scrollbars for inventory/craft panels */
+.island-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.island-scroll::-webkit-scrollbar-track {
+  background: rgba(15, 24, 28, 0.4);
+}
+.island-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 184, 134, 0.35);
+  border-radius: 3px;
+}
+.island-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 184, 134, 0.6);
+}

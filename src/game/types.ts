@@ -1,0 +1,223 @@
+export type GamePhase = 'title' | 'playing' | 'paused';
+
+export type WeatherType = 'sunny' | 'cloudy' | 'rain' | 'thunderstorm';
+
+export type TimePeriod = 'Morning' | 'Afternoon' | 'Evening' | 'Night';
+
+export type SurfaceType = 'ocean' | 'beach' | 'grass' | 'trail' | 'mountain' | 'freshwater' | 'wood';
+
+export type ItemId =
+  | 'stone_axe'
+  | 'small_knife'
+  | 'fire_starter'
+  | 'fishing_rod'
+  | 'fetch_stick'
+  | 'branch'
+  | 'dry_leaves'
+  | 'firewood'
+  | 'stone'
+  | 'fishing_line'
+  | 'fish_hook'
+  | 'cooking_grill'
+  | 'roasting_stick'
+  | 'coconut'
+  | 'raw_snapper'
+  | 'raw_trout'
+  | 'raw_mahi'
+  | 'raw_trevally'
+  | 'raw_seabass'
+  | 'cooked_snapper'
+  | 'cooked_trout'
+  | 'cooked_mahi'
+  | 'cooked_trevally'
+  | 'cooked_seabass';
+
+export interface ItemDefinition {
+  id: ItemId;
+  name: string;
+  category: 'tool' | 'material' | 'food_raw' | 'food_cooked' | 'gear';
+  description: string;
+  roleClue: string;
+  stackable: boolean;
+  maxStack: number;
+  accentColor: string;
+  cookedId?: ItemId;
+  fishColor?: number;
+  fishLength?: number;
+  energyRestore?: number;
+}
+
+export interface InventorySlot {
+  id: ItemId;
+  count: number;
+}
+
+export type CampfireStage = 'stones' | 'kindling' | 'lit';
+
+export type CookingMethod = 'direct' | 'grill' | 'stick';
+
+export interface CookingSlotState {
+  fishId: ItemId;
+  method: CookingMethod;
+  progress: number; // 0 to 1
+  done: boolean;
+}
+
+export interface CampfireData {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  stage: CampfireStage;
+  fuel: number; // 0 to 100
+  hasGrill: boolean;
+  cooking: CookingSlotState | null;
+}
+
+export type DogBehaviorState =
+  | 'FOLLOW'
+  | 'SIT_CAMPFIRE'
+  | 'SLEEP_HOUSE'
+  | 'DRINK_WATER'
+  | 'PLAY_ROAM'
+  | 'FETCH'
+  | 'GREET_PET';
+
+export interface DogStateData {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  behavior: DogBehaviorState;
+  happiness: number; // 0 to 100
+  thirst: number; // 0 to 100
+  hunger: number; // 0 to 100
+  stateTimer: number;
+  hasBallInMouth: boolean;
+}
+
+export type FishingPhase = 'idle' | 'casting' | 'waiting' | 'biting' | 'reeling' | 'caught';
+
+export interface FishingStateData {
+  phase: FishingPhase;
+  rodRigged: boolean;
+  timer: number;
+  biteTimer: number;
+  reelProgress: number;
+  hookedFish: ItemId | null;
+  bobberX: number;
+  bobberY: number;
+  bobberZ: number;
+}
+
+export interface HouseStateData {
+  doorOpen: boolean;
+  interiorLampOn: boolean;
+  porchLampOn: boolean;
+}
+
+export interface RadioStation {
+  id: string;
+  name: string;
+  url: string;
+  tags: string;
+  country: string;
+  language: string;
+  bitrate: number;
+}
+
+export interface RadioStateSnapshot {
+  isPlaying: boolean;
+  isLoadingStream: boolean;
+  isFetchingList: boolean;
+  currentStation: RadioStation | null;
+  stations: RadioStation[];
+  volume: number;
+  activeCategory: string;
+  error: string | null;
+}
+
+export interface InteractionPrompt {
+  key: string;
+  label: string;
+  sublabel?: string;
+  targetType:
+    | 'pickup'
+    | 'door'
+    | 'lamp'
+    | 'bed'
+    | 'storage'
+    | 'chair'
+    | 'radio'
+    | 'dog'
+    | 'campfire'
+    | 'tree'
+    | 'freshwater'
+    | 'ocean';
+}
+
+export interface HudSnapshot {
+  phase: GamePhase;
+  pointerLocked: boolean;
+  day: number;
+  timeOfDay: number; // 0..24 hours
+  timeLabel: string;
+  period: TimePeriod;
+  weather: WeatherType;
+  energy: number; // 0..100
+  comfort: number; // 0..100
+  equippedSlot: number; // 0..7
+  hotbar: (InventorySlot | null)[];
+  inventory: InventorySlot[];
+  prompt: InteractionPrompt | null;
+  dogBehavior: DogBehaviorState;
+  dogHappiness: number;
+  dogDistance: number;
+  fishingPhase: FishingPhase;
+  fishingReelProgress: number;
+  rodRigged: boolean;
+  isSeated: boolean;
+  roastingProgress: number | null;
+  toast: string | null;
+  fishCaughtCount: number;
+  campfiresLitCount: number;
+  muted: boolean;
+  inventoryOpen: boolean;
+  radioOpen: boolean;
+  radio: RadioStateSnapshot;
+  playerHeadingDeg: number;
+  hasSavedGame: boolean;
+}
+
+export interface IslandSaveData {
+  version: number;
+  savedAt: number;
+  day: number;
+  timeOfDay: number;
+  weather: WeatherType;
+  player: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    energy: number;
+    comfort: number;
+  };
+  inventory: InventorySlot[];
+  equippedSlot: number;
+  rodRigged: boolean;
+  campfires: CampfireData[];
+  house: HouseStateData;
+  dog: {
+    x: number;
+    z: number;
+    happiness: number;
+    hunger: number;
+    thirst: number;
+  };
+  stats: {
+    fishCaughtCount: number;
+    campfiresLitCount: number;
+  };
+}

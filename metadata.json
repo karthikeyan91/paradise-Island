@@ -1,0 +1,6 @@
+{
+  "name": "ISLAND LIFE",
+  "description": "A realistic 3D first-person tropical island living simulator with a cosy beach house, loyal dog companion, campfire building, fishing, cooking, and dynamic day/night weather.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
