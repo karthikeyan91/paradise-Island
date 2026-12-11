@@ -6,7 +6,15 @@ import { createDogCompanion } from './dogCompanion';
 import { createDualSenseController } from './dualSenseController';
 import { createFirstPersonHands } from './firstPersonHands';
 import { createFishingVisuals } from './fishingVisuals';
-import { createSolarScooter } from './solarScooter';
+import { createSandFootprintSystem } from './sandFootprints';
+import { getHouseRainShelterVolume } from './rainShelter';
+import { createShipwreck, SHIPWRECK_POS } from './shipwreck';
+import {
+  createSolarScooter,
+  SCOOTER_SHED_SPEC,
+  type HandlebarGripWorldTransforms,
+} from './solarScooter';
+import { createWildlifeSystem } from './wildlifeSystem';
 import {
   addItem,
   advanceCampfireConstruction,
@@ -63,6 +71,20 @@ import { buildIslandWorld } from './worldBuilder';
 
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
+const _scooterGripWorld: HandlebarGripWorldTransforms = {
+  leftPos: new THREE.Vector3(),
+  leftQuat: new THREE.Quaternion(),
+  rightPos: new THREE.Vector3(),
+  rightQuat: new THREE.Quaternion(),
+};
+const _scooterGripTargets = {
+  leftPos: _scooterGripWorld.leftPos,
+  leftQuat: _scooterGripWorld.leftQuat,
+  rightPos: _scooterGripWorld.rightPos,
+  rightQuat: _scooterGripWorld.rightQuat,
+  throttleInput: 0,
+  speed: 0,
+};
 const _move = new THREE.Vector3();
 const _rodTip = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
@@ -153,10 +175,19 @@ export function createIslandEngine(
   const textures = createProceduralTextures(renderer);
   const atmosphere = createAtmosphereAndOcean(scene, isSoftwareGl);
   const world = buildIslandWorld(scene, textures);
+  const footprints = createSandFootprintSystem(scene, textures);
   const house = buildCosyWoodenHouse(scene, textures, isSoftwareGl);
-  const hands = createFirstPersonHands(camera, textures);
+  const hands = createFirstPersonHands(camera, textures, {
+    onLoadError: (errMsg) => {
+      showToast(`Hand model load error: ${errMsg}`, 8.0);
+    },
+  });
   const dog = createDogCompanion(scene, textures, { x: 0.75, z: 19.3 });
   const scooter = createSolarScooter(scene, textures);
+  const wildlife = createWildlifeSystem(scene, textures);
+  const shipwreck = createShipwreck(scene, textures);
+  const allWallColliders = [...house.colliders, ...scooter.shedColliders];
+  const rainShelters = [getHouseRainShelterVolume(), scooter.shedRainShelter];
   const campfireVis = createCampfireVisualSystem(scene, textures);
   const fishingVis = createFishingVisuals(scene);
   const audio = createIslandAudioEngine();
@@ -196,6 +227,12 @@ export function createIslandEngine(
   let coyoteTimer = 0;
   let jumpBufferTimer = 0;
   let stepDistAccum = 0;
+  let leftFootNext = true;
+  let headBobPhase = 0;
+  let headBobY = 0;
+  let headBobX = 0;
+  let currentFov = 68;
+  let scooterThrottleIn = 0;
   let energy = 92;
   let comfort = 95;
   let isSeated = false;
@@ -1057,6 +1094,35 @@ export function createIslandEngine(
       );
     }
 
+    // 4B. Explorable Shipwreck Collectibles & Salvage
+    for (const item of shipwreck.collectibles) {
+      if (item.collected) continue;
+      consider(
+        item.worldPos,
+        2.85,
+        {
+          key: 'E',
+          label: item.label,
+          sublabel: 'Shipwreck Discovery',
+          targetType: 'pickup',
+        },
+        () => {
+          item.collected = true;
+          item.mesh.visible = false;
+          inventory = addItem(inventory, item.itemId, item.amount);
+          hands.triggerAction('pickup');
+          audio.playPickup();
+          dualSense.triggerHaptic('ui');
+          syncHandsEquipped();
+          showToast(`Discovered ${ITEM_CATALOG[item.itemId].name}! Added to your pouch.`, 4.0);
+          saveProgress(true);
+          pushHud();
+        },
+        0.38,
+        -0.25,
+      );
+    }
+
     // 5. Choppable Driftwood hint
     for (const ch of world.choppables) {
       if (ch.hp <= 0) continue;
@@ -1350,9 +1416,9 @@ export function createIslandEngine(
   const resolvePlayerPosition = (nextX: number, nextZ: number) => {
     const playerRad = 0.4;
 
-    // 1. House Wall Colliders (respecting open/closed front door!)
-    for (const box of house.colliders) {
-      if (box.isDoor && houseState.doorOpen) continue;
+    // 1. House & Scooter Shed Structural Colliders (respecting open/closed front door!)
+    for (const box of allWallColliders) {
+      if ('isDoor' in box && box.isDoor && houseState.doorOpen) continue;
       const closestX = Math.max(box.minX, Math.min(nextX, box.maxX));
       const closestZ = Math.max(box.minZ, Math.min(nextZ, box.maxZ));
       const dx = nextX - closestX;
@@ -1364,6 +1430,11 @@ export function createIslandEngine(
         nextZ = closestZ + (dz / d) * playerRad;
       }
     }
+
+    // 1B. Abandoned Shipwreck Hull Bulkhead Colliders (keeps boarding ramp & hull breach wide open!)
+    const wreckResolved = shipwreck.resolveCollision(nextX, nextZ, playerRad);
+    nextX = wreckResolved.x;
+    nextZ = wreckResolved.z;
 
     // 2. Tree & Large Boulder Obstacles
     for (const obs of world.obstacles) {
@@ -1378,9 +1449,10 @@ export function createIslandEngine(
       }
     }
 
-    // 3. Keep player out of deep swim-off ocean (can wade ankle/knee deep in shallows!)
+    // 3. Keep player out of deep swim-off ocean (can wade ankle/knee deep in shallows or explore bow of shipwreck!)
     const h = groundHeightAt(nextX, nextZ);
-    if (h < -0.55) {
+    const onWreckFloor = shipwreck.getWalkableFloorY(nextX, nextZ) !== null;
+    if (h < -0.55 && !onWreckFloor) {
       const dist = Math.hypot(nextX, nextZ) || 1;
       nextX -= (nextX / dist) * 0.25;
       nextZ -= (nextZ / dist) * 0.25;
@@ -1407,6 +1479,18 @@ export function createIslandEngine(
       const t = (z - (HOUSE_CENTER.z + HOUSE_HALF_D + 2.45)) / 1.65;
       const gY = groundHeightAt(x, z);
       return THREE.MathUtils.lerp(HOUSE_FLOOR_Y, gY, t);
+    }
+    // Raised timber parking deck inside the Solar Scooter Shed
+    if (
+      Math.abs(x - SCOOTER_SHED_SPEC.centerX) <= SCOOTER_SHED_SPEC.width * 0.52 &&
+      Math.abs(z - SCOOTER_SHED_SPEC.centerZ) <= SCOOTER_SHED_SPEC.depth * 0.54
+    ) {
+      return groundHeightAt(SCOOTER_SHED_SPEC.centerX, SCOOTER_SHED_SPEC.centerZ) + 0.08;
+    }
+    // Explorable Abandoned Shipwreck boarding ramp, tilted deck, stern cabin & breached cargo hold
+    const wreckFloor = shipwreck.getWalkableFloorY(x, z);
+    if (wreckFloor !== null) {
+      return wreckFloor;
     }
     return Math.max(-0.45, groundHeightAt(x, z));
   };
@@ -1585,7 +1669,7 @@ export function createIslandEngine(
         weather,
         isNight,
         obstacles: world.obstacles,
-        wallColliders: house.colliders,
+        wallColliders: allWallColliders,
       });
     } else {
       hands.root.visible = true;
@@ -1615,6 +1699,7 @@ export function createIslandEngine(
             -1,
             1,
           );
+          scooterThrottleIn = throttleIn;
           const steerIn = THREE.MathUtils.clamp(
             keySide + (pad.connected ? pad.moveX : 0),
             -1,
@@ -1632,7 +1717,7 @@ export function createIslandEngine(
             weather,
             isNight,
             obstacles: world.obstacles,
-            wallColliders: house.colliders,
+            wallColliders: allWallColliders,
           });
 
           // Rotate first-person view smoothly along with scooter steering while allowing free look
@@ -1641,6 +1726,7 @@ export function createIslandEngine(
           moveSpeed = Math.abs(scooter.state.speed);
           isGrounded = true;
         } else {
+          scooterThrottleIn = 0;
           // Scooter parked & solar charging while on foot
           scooter.update({
             dt,
@@ -1652,7 +1738,7 @@ export function createIslandEngine(
             weather,
             isNight,
             obstacles: world.obstacles,
-            wallColliders: house.colliders,
+            wallColliders: allWallColliders,
           });
 
           const fwdIn = THREE.MathUtils.clamp(keyFwd - (pad.connected ? pad.moveY : 0), -1, 1);
@@ -1696,13 +1782,36 @@ export function createIslandEngine(
                 energy = Math.max(4, energy - dt * 1.4);
               }
 
-              // Distance-synced human footsteps!
+              // Distance-synced human footsteps, beach sand footprints & shallow water wading ripples!
               if (isGrounded) {
                 stepDistAccum += moved;
-                const strideLen = isRunning ? 2.15 : 1.7;
+                const strideLen = isRunning ? 1.55 : 1.15;
                 if (stepDistAccum >= strideLen) {
                   stepDistAccum = 0;
-                  audio.playFootstep(surfaceTypeAt(playerPos.x, playerPos.z));
+                  const surf = surfaceTypeAt(playerPos.x, playerPos.z);
+                  if (surf === 'beach') {
+                    const { isWetSand } = footprints.addFootprint({
+                      x: playerPos.x,
+                      z: playerPos.z,
+                      yaw: playerYaw,
+                      isLeft: leftFootNext,
+                      isRunning,
+                      time: simTime,
+                      windStrength: weatherProfile.windStrength,
+                    });
+                    leftFootNext = !leftFootNext;
+                    audio.playFootstep('beach', isWetSand);
+                  } else if (surf === 'ocean' || surf === 'freshwater') {
+                    footprints.addWaterRipple({
+                      x: playerPos.x,
+                      y: surf === 'ocean' ? WATER_LEVEL : playerPos.y,
+                      z: playerPos.z,
+                      heavy: isRunning,
+                    });
+                    audio.playFootstep(surf, true);
+                  } else {
+                    audio.playFootstep(surf, false);
+                  }
                 }
               }
             }
@@ -1748,20 +1857,52 @@ export function createIslandEngine(
           weather,
           isNight,
           obstacles: world.obstacles,
-          wallColliders: house.colliders,
+          wallColliders: allWallColliders,
         });
       }
 
       // First-Person Camera Transform (ALWAYS first-person — including on the Solar Scooter!)
       if (isRidingScooter) {
         scooter.getRiderEyePos(camera.position);
+        const rideBob = Math.sin(simTime * 19.0) * 0.004 * Math.min(1, Math.abs(scooter.state.speed) / 7);
+        camera.position.y += rideBob;
+        headBobY = THREE.MathUtils.damp(headBobY, 0, 12, dt);
+        headBobX = THREE.MathUtils.damp(headBobX, 0, 12, dt);
       } else {
-        camera.position.set(playerPos.x, playerPos.y + EYE_HEIGHT, playerPos.z);
+        // Subtle natural human walking/running head stride rhythm (gentle, zero motion sickness)
+        if (phase === 'playing' && isGrounded && !isSeated && moveSpeed > 0.25) {
+          headBobPhase += dt * (isRunning ? 10.6 : 6.8);
+          const strideNorm = Math.min(1, moveSpeed / (isRunning ? RUN_SPEED : WALK_SPEED));
+          const targetBobY = Math.abs(Math.sin(headBobPhase)) * (isRunning ? 0.042 : 0.022) * strideNorm;
+          const targetBobX = Math.cos(headBobPhase) * (isRunning ? 0.014 : 0.008) * strideNorm;
+          headBobY = THREE.MathUtils.damp(headBobY, targetBobY, 14, dt);
+          headBobX = THREE.MathUtils.damp(headBobX, targetBobX, 14, dt);
+        } else {
+          headBobY = THREE.MathUtils.damp(headBobY, 0, 10, dt);
+          headBobX = THREE.MathUtils.damp(headBobX, 0, 10, dt);
+        }
+        const sideX = Math.cos(playerYaw) * headBobX;
+        const sideZ = -Math.sin(playerYaw) * headBobX;
+        camera.position.set(playerPos.x + sideX, playerPos.y + EYE_HEIGHT + headBobY, playerPos.z + sideZ);
       }
       camera.rotation.order = 'YXZ';
       camera.rotation.y = playerYaw;
       camera.rotation.x = playerPitch;
       camera.rotation.z = 0;
+
+      // Subtle dynamic FOV sense of speed when sprinting or cruising on the scooter
+      const targetFov = isRidingScooter
+        ? 68 + Math.min(1, Math.abs(scooter.state.speed) / 11) * 4.2
+        : isRunning && moveSpeed > 4.5
+          ? 71.2
+          : 68.0;
+      if (Math.abs(currentFov - targetFov) > 0.02) {
+        currentFov = THREE.MathUtils.damp(currentFov, targetFov, 7, dt);
+        camera.fov = currentFov;
+        camera.updateProjectionMatrix();
+      }
+      // Update camera world matrix BEFORE hand handlebar IK reads worldToLocal(anchorWorldPos)!
+      camera.updateMatrixWorld(true);
 
       // Update Fishing Mechanics
       if (phase === 'playing') {
@@ -1868,7 +2009,14 @@ export function createIslandEngine(
           syncHandsEquipped();
         }
 
-        // Update First-Person 5-Fingered Hands
+        // Update First-Person 5-Fingered Hands (locked directly to world-space handlebar grips when riding scooter!)
+        let activeScooterTargets: typeof _scooterGripTargets | null = null;
+        if (isRidingScooter) {
+          scooter.getHandlebarGripWorldTransforms(_scooterGripWorld);
+          _scooterGripTargets.throttleInput = scooterThrottleIn;
+          _scooterGripTargets.speed = scooter.state.speed;
+          activeScooterTargets = _scooterGripTargets;
+        }
         hands.update({
           dt,
           time: simTime,
@@ -1882,6 +2030,7 @@ export function createIslandEngine(
           lookDeltaY,
           isRidingScooter,
           scooterSteer: scooter.state.steerAngle,
+          scooterGripTargets: activeScooterTargets,
         });
         lookDeltaX = 0;
         lookDeltaY = 0;
@@ -1893,7 +2042,11 @@ export function createIslandEngine(
         // Update Context [E] Interaction Prompt
         computeContextInteraction();
 
-        // Update Dog Companion AI & Rigged GLB AnimationMixer
+        // Sync 3D AudioListener to player camera for spatial dog vocals, dolphin splashes & shipwreck creaks
+        camera.getWorldDirection(_camDir);
+        audio.updateListener(camera.position, _camDir, camera.up);
+
+        // Update Dog Companion AI, Wildlife Reactions & Clamped Rigged GLB AnimationMixer
         dog.update({
           dt,
           time: simTime,
@@ -1905,19 +2058,32 @@ export function createIslandEngine(
           porchSleepPos: house.porchSleepPos,
           timeOfDay,
           obstacles: world.obstacles,
-          wallColliders: house.colliders,
+          wallColliders: allWallColliders,
           doorOpen: houseState.doorOpen,
+          wildlifeEntities: wildlife.getEntities(),
           onBark: (dist) => audio.playDogBark(dist),
+          onVocal: (type, worldPos, dist) => {
+            const dogOutdoors = !isInsideHouseFootprint(worldPos.x, worldPos.z, -0.2);
+            audio.playDogVocalisation(type, worldPos, dist, dogOutdoors);
+          },
           onFootstep: (dist) => audio.playDogFootstep(dist),
           onFetchReturned: () => {
-            audio.playDogBark(1.2);
+            audio.playDogVocalisation(
+              'happy',
+              { x: dog.state.x, y: dog.state.y + 0.55, z: dog.state.z },
+              Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z),
+              !isInsideHouseFootprint(dog.state.x, dog.state.z, -0.2),
+            );
             showToast('Bodie proudly dropped the stick at your feet!');
           },
         });
 
-        // Update Positional Environmental Audio
+        // Update Positional Environmental Audio (with indoor wooden cabin muffling, roof rain & shipwreck acoustics!)
         const distFromIslandCenter = Math.hypot(playerPos.x, playerPos.z);
         const distToOcean = Math.max(0, 42 - distFromIslandCenter);
+        const playerIndoors = !isRidingScooter && isInsideHouseFootprint(playerPos.x, playerPos.z, -0.35);
+        const distToShipwreck = Math.hypot(playerPos.x - SHIPWRECK_POS.x, playerPos.z - SHIPWRECK_POS.z);
+        const insideShipwreck = !isRidingScooter && shipwreck.isPlayerInsideWreck(playerPos.x, playerPos.z);
         audio.updateAmbience({
           dt,
           distToOcean,
@@ -1927,6 +2093,11 @@ export function createIslandEngine(
           isCookingNearFire: anyCookingNear,
           period,
           paused: false,
+          isIndoors: playerIndoors,
+          doorOpen: houseState.doorOpen,
+          shipwreckDist: distToShipwreck,
+          shipwreckPos: shipwreck.worldPos,
+          isInsideShipwreck: insideShipwreck,
         });
         // Spatial volume attenuation for live Patio Radio based on player distance from porch radio!
         const distToRadio = playerPos.distanceTo(house.radioWorldPos);
@@ -1945,7 +2116,7 @@ export function createIslandEngine(
       }
     }
 
-    // Always animate atmosphere, ocean waves, palm wind, house door/lights, campfires (except frozen on pause)
+    // Always animate atmosphere, ocean waves, palm wind, wildlife, shipwreck, footprints, house & campfires
     if (phase !== 'paused') {
       const atm = atmosphere.update({
         time: simTime,
@@ -1953,6 +2124,7 @@ export function createIslandEngine(
         timeOfDay,
         weather,
         cameraPos: camera.position,
+        shelters: rainShelters,
         onThunder: () => audio.playThunder(),
       });
       world.updateWind(
@@ -1962,7 +2134,21 @@ export function createIslandEngine(
         camera.position,
         atmosphere.sunLight.position,
         atmosphere.sunLight.color,
+        atm.rainWetness,
       );
+      wildlife.update({
+        dt,
+        time: simTime,
+        playerPos,
+        dogPos: _tempPos.set(dog.state.x, dog.state.y, dog.state.z),
+        onDolphinSplash: (x, z) => {
+          if (phase === 'playing') {
+            audio.playWaterSplash(true, { x, y: WATER_LEVEL, z });
+          }
+        },
+      });
+      shipwreck.update(dt, simTime, atm.windStrength);
+      footprints.update(dt, simTime, atm.windStrength);
       const isRainingNow = weather === 'rain' || weather === 'thunderstorm';
       const daylightFactor = Math.max(0, Math.min(1, Math.sin(((timeOfDay - 5.5) / 13.5) * Math.PI)));
       house.updateState(
@@ -1972,6 +2158,8 @@ export function createIslandEngine(
         radio.getSnapshot().isPlaying,
         isRainingNow,
         daylightFactor,
+        timeOfDay,
+        scooter.state.shedBatteryBank > 10,
       );
       campfireVis.update(simTime, dt, isNight);
       if (phase === 'title') {
@@ -1983,8 +2171,9 @@ export function createIslandEngine(
           porchSleepPos: house.porchSleepPos,
           timeOfDay,
           obstacles: world.obstacles,
-          wallColliders: house.colliders,
+          wallColliders: allWallColliders,
           doorOpen: houseState.doorOpen,
+          wildlifeEntities: wildlife.getEntities(),
           onBark: () => {},
           onFootstep: () => {},
           onFetchReturned: () => {},
@@ -2186,11 +2375,100 @@ export function createIslandEngine(
 
   const callDog = () => {
     audio.unlock();
-    dog.callDog(playerPos);
-    audio.playDogBark(Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z));
+    const shouldBark = dog.callDog(playerPos);
+    if (shouldBark) {
+      const dist = Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z);
+      audio.playDogVocalisation(
+        'acknowledge',
+        { x: dog.state.x, y: dog.state.y + 0.55, z: dog.state.z },
+        dist,
+        !isInsideHouseFootprint(dog.state.x, dog.state.z, -0.2),
+      );
+    }
     showToast('Called Bodie — he is trotting over!');
     pushHud();
   };
+
+  // Optional URL scene presets for automated Playwright verification (zero user-facing debug UI)
+  if (typeof window !== 'undefined') {
+    const urlParams = new URLSearchParams(window.location.search);
+    const scenePreset = urlParams.get('scene');
+    if (urlParams.get('autostart') === '1' && scenePreset === 'beach') {
+      startGame(false);
+      // Place player on the south sandy beach overlooking freshly stamped footprints & turquoise surf
+      for (let i = 0; i < 8; i++) {
+        footprints.addFootprint({
+          x: -0.6 + i * 0.14,
+          z: 30.8 + i * 0.85,
+          yaw: Math.PI,
+          isLeft: i % 2 === 0,
+          isRunning: false,
+          time: 1.0,
+          windStrength: 0.35,
+        });
+      }
+      const bx = -0.2;
+      const bz = 30.2;
+      playerPos.set(bx, groundHeightAt(bx, bz), bz);
+      playerYaw = Math.PI - 0.08;
+      playerPitch = -0.34;
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'scooter') {
+      startGame(false);
+      isRidingScooter = true;
+      playerPos.set(scooter.state.x, scooter.state.y, scooter.state.z);
+      playerYaw = scooter.state.yaw + Math.PI;
+      playerPitch = -0.14;
+      syncHandsEquipped();
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'shed') {
+      startGame(false);
+      // View the handcrafted Solar Scooter Parking Shed, roof solar panels, conduit & parked scooter
+      const sx = SCOOTER_SHED_SPEC.centerX + 2.8;
+      const sz = SCOOTER_SHED_SPEC.centerZ + 6.4;
+      playerPos.set(sx, groundHeightAt(sx, sz), sz);
+      playerYaw = Math.atan2(-(SCOOTER_SHED_SPEC.centerX - sx), -(SCOOTER_SHED_SPEC.centerZ - sz));
+      playerPitch = -0.06;
+      timeOfDay = 10.2;
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'cabin_rain') {
+      startGame(false);
+      // Inside upgraded wooden cabin during tropical rain with door ajar to verify ZERO indoor rain & visible outdoor rain!
+      houseState = { doorOpen: true, interiorLampOn: true, porchLampOn: true };
+      weather = 'rain';
+      timeOfDay = 14.5;
+      playerPos.set(-1.35, HOUSE_FLOOR_Y, HOUSE_CENTER.z + 1.45);
+      playerYaw = -0.58; // Angled across living area showing wall clock, pendant lantern, galley utensils, potted plant & windows!
+      playerPitch = -0.05;
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'dog_wildlife') {
+      startGame(false);
+      // South beach looking toward Bodie, scuttling beach crabs & offshore leaping dolphins
+      const wx = 0.0;
+      const wz = 32.2;
+      playerPos.set(wx, groundHeightAt(wx, wz), wz);
+      playerYaw = Math.PI - 0.14;
+      playerPitch = -0.12;
+      dog.state.x = 1.4;
+      dog.state.z = 35.6;
+      dog.state.y = groundHeightAt(1.4, 35.6);
+      dog.state.yaw = Math.PI - 0.3;
+      timeOfDay = 10.5;
+      weather = 'sunny';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'shipwreck') {
+      startGame(false);
+      // Southwest sandy beach cove overlooking the abandoned ribbed wooden shipwreck & boarding ramp
+      const sx = SHIPWRECK_POS.x - 10.2;
+      const sz = SHIPWRECK_POS.z - 5.2;
+      playerPos.set(sx, groundHeightAt(sx, sz), sz);
+      playerYaw = Math.atan2(-(SHIPWRECK_POS.x - sx), -(SHIPWRECK_POS.z - sz));
+      playerPitch = -0.06;
+      timeOfDay = 16.2; // Warm golden late-afternoon tropical sunlight across the wreck!
+      weather = 'sunny';
+      pushHud();
+    }
+  }
 
   // Emit initial HUD state & start render loop
   pushHud();
@@ -2255,10 +2533,13 @@ export function createIslandEngine(
       textures.dispose();
       atmosphere.dispose();
       world.dispose();
+      footprints.dispose();
       house.dispose();
       hands.dispose();
       dog.dispose();
       scooter.dispose();
+      wildlife.dispose();
+      shipwreck.dispose();
       dualSense.dispose();
       campfireVis.dispose();
       fishingVis.dispose();

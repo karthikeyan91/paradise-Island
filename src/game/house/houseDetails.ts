@@ -351,9 +351,54 @@ export function buildFrontDoor(
   return { doorPivot, doorInteractMesh: doorCore };
 }
 
+function createClockFaceTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+
+  // Warm parchment dial with subtle aged vignette
+  const grad = ctx.createRadialGradient(128, 128, 18, 128, 128, 126);
+  grad.addColorStop(0, '#f5ecd4');
+  grad.addColorStop(0.82, '#e4d3b0');
+  grad.addColorStop(1, '#c2aa80');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(128, 128, 124, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Inner brass hairline ring
+  ctx.strokeStyle = '#6c502b';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(128, 128, 112, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 12 crisp hour numerals / tick marks
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+    const isQuarter = i % 3 === 0;
+    const r0 = isQuarter ? 88 : 96;
+    const r1 = 108;
+    ctx.strokeStyle = '#2d2014';
+    ctx.lineWidth = isQuarter ? 6 : 3.2;
+    ctx.beginPath();
+    ctx.moveTo(128 + Math.cos(a) * r0, 128 + Math.sin(a) * r0);
+    ctx.lineTo(128 + Math.cos(a) * r1, 128 + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Builds the detailed interior furnishings, kitchen galley, dining set, shelving,
- * chest, hurricane oil lamps, and front patio Tamil radio.
+ * chest, hurricane oil lamps, central woven pendant lantern, working wall clock,
+ * hanging kitchen utensils, woven storage baskets, potted tropical plant, and front patio Tamil radio.
  */
 export function buildHouseInteriorAndPatioProps(
   track: TrackFn,
@@ -371,13 +416,22 @@ export function buildHouseInteriorAndPatioProps(
   interiorLight: THREE.PointLight;
   porchLight: THREE.PointLight;
   windowFillLight: THREE.PointLight;
+  pendantLight: THREE.PointLight;
+  pendantBulbMat: THREE.MeshStandardMaterial;
+  clockHourHand: THREE.Group;
+  clockMinuteHand: THREE.Group;
   tableX: number;
   tableZ: number;
   patioTableX: number;
   patioTableZ: number;
 } {
-  // --- A. WOVEN PANDANUS FLOOR RUG (y = 0.022 to prevent Z-fighting with plank floor) ---
+  // --- A. WOVEN PANDANUS FLOOR RUG WITH BRAIDED COASTAL BORDER (y = 0.022) ---
   addTrackedBox(track, 2.55, 0.018, 1.85, 0.12, 0.022, 0.08, mats.wovenMat, group, false, true);
+  // Subtle braided border framing rug perimeter
+  addTrackedBox(track, 2.62, 0.014, 0.08, 0.12, 0.02, 0.08 - 0.94, mats.quilt, group, false, true);
+  addTrackedBox(track, 2.62, 0.014, 0.08, 0.12, 0.02, 0.08 + 0.94, mats.quilt, group, false, true);
+  addTrackedBox(track, 0.08, 0.014, 1.82, 0.12 - 1.27, 0.02, 0.08, mats.quilt, group, false, true);
+  addTrackedBox(track, 0.08, 0.014, 1.82, 0.12 + 1.27, 0.02, 0.08, mats.quilt, group, false, true);
 
   // --- B. HANDCRAFTED TIMBER BED (Back-Left: x = -2.65, z = -1.9) ---
   const bedGroup = new THREE.Group();
@@ -411,6 +465,8 @@ export function buildHouseInteriorAndPatioProps(
   addTrackedBox(track, 1.68, 0.19, 1.48, 0, 0.59, 0.28, mats.quilt, bedGroup);
   // Folded quilt edge accent
   addTrackedBox(track, 1.69, 0.065, 0.22, 0, 0.675, -0.38, mats.linen, bedGroup, false);
+  // Folded woven extra blanket resting neatly at the foot of the bed
+  addTrackedBox(track, 1.66, 0.075, 0.38, 0, 0.70, 0.78, mats.wovenMat, bedGroup, false);
   const pillowGeo = track(new THREE.BoxGeometry(0.64, 0.14, 0.38));
   for (const [px, tilt] of [
     [-0.38, 0.12],
@@ -585,6 +641,45 @@ export function buildHouseInteriorAndPatioProps(
   cup.position.set(0.45, 2.23, -0.25);
   galley.add(cup);
 
+  // Forged iron wall utensil rail with hanging cast-iron skillet, wooden spoon & brass ladle
+  addTrackedBox(track, 1.38, 0.024, 0.028, 0.05, 1.40, -0.44, mats.iron, galley, false);
+  for (const hx of [-0.52, 0.05, 0.58]) {
+    addTrackedBox(track, 0.025, 0.06, 0.06, hx, 1.40, -0.42, mats.iron, galley, false);
+  }
+  // Hanging seasoned cast-iron skillet
+  const skilletRim = new THREE.Mesh(track(new THREE.CylinderGeometry(0.15, 0.135, 0.045, 16)), mats.iron);
+  skilletRim.rotation.x = Math.PI / 2;
+  skilletRim.position.set(-0.42, 1.15, -0.41);
+  galley.add(skilletRim);
+  addTrackedBox(track, 0.032, 0.22, 0.016, -0.42, 1.33, -0.41, mats.iron, galley, false);
+  // Hanging carved wooden spoon
+  addTrackedBox(track, 0.022, 0.28, 0.014, 0.02, 1.24, -0.41, mats.floorWood, galley, false);
+  const spoonBowl = new THREE.Mesh(track(new THREE.SphereGeometry(0.038, 10, 8)), mats.floorWood);
+  spoonBowl.scale.set(0.85, 1.25, 0.45);
+  spoonBowl.position.set(0.02, 1.09, -0.41);
+  galley.add(spoonBowl);
+  // Hanging brass ladle
+  addTrackedBox(track, 0.018, 0.26, 0.014, 0.36, 1.25, -0.41, mats.brass, galley, false);
+  const ladleCup = new THREE.Mesh(track(new THREE.SphereGeometry(0.044, 10, 8)), mats.brass);
+  ladleCup.scale.set(1, 0.85, 0.65);
+  ladleCup.position.set(0.36, 1.10, -0.41);
+  galley.add(ladleCup);
+  // Ceramic salt crock & small fresh tropical limes in the clay bowl
+  const saltCrock = new THREE.Mesh(track(new THREE.CylinderGeometry(0.058, 0.065, 0.11, 12)), mats.linen);
+  saltCrock.position.set(0.24, 0.975, -0.14);
+  galley.add(saltCrock);
+  const fruitMat = track(new THREE.MeshStandardMaterial({ color: 0x6ba644, roughness: 0.55 }));
+  const fruitWarmMat = track(new THREE.MeshStandardMaterial({ color: 0xdf9238, roughness: 0.52 }));
+  for (const [fx, fy, fz, fm] of [
+    [-0.16, 0.99, 0.02, fruitMat],
+    [-0.08, 0.99, 0.07, fruitWarmMat],
+    [-0.12, 1.03, 0.03, fruitWarmMat],
+  ] as [number, number, number, THREE.Material][]) {
+    const f = new THREE.Mesh(track(new THREE.SphereGeometry(0.042, 10, 8)), fm);
+    f.position.set(fx, fy, fz);
+    galley.add(f);
+  }
+
   // --- F. HANDCRAFTED OCEAN-VIEW DINING TABLE & TWO SLATTED CHAIRS (Front-Right: x = 2.35, z = 1.55) ---
   const tableX = 2.35;
   const tableZ = 1.55;
@@ -671,6 +766,14 @@ export function buildHouseInteriorAndPatioProps(
   shelfBottle.position.set(0.02, 1.91, -0.18);
   shelfGroup.add(shelfBottle);
 
+  // Hardcover coastal books on the middle-upper left shelf
+  const bookMatA = track(new THREE.MeshStandardMaterial({ color: 0x2d5466, roughness: 0.85 }));
+  const bookMatB = track(new THREE.MeshStandardMaterial({ color: 0x7b3b2c, roughness: 0.85 }));
+  const bookMatC = track(new THREE.MeshStandardMaterial({ color: 0x3b5c3d, roughness: 0.85 }));
+  addTrackedBox(track, 0.24, 0.045, 0.17, 0.02, 1.29, -0.34, bookMatA, shelfGroup, false);
+  addTrackedBox(track, 0.22, 0.04, 0.16, 0.02, 1.335, -0.34, bookMatB, shelfGroup, false);
+  addTrackedBox(track, 0.20, 0.038, 0.15, 0.02, 1.375, -0.34, bookMatC, shelfGroup, false);
+
   // Interactive Iron-Bound Wooden Storage Chest (x = -2.55, z = 2.55)
   const chestGroup = new THREE.Group();
   chestGroup.position.set(-2.55, 0, 2.55);
@@ -682,6 +785,182 @@ export function buildHouseInteriorAndPatioProps(
     addTrackedBox(track, 0.065, 0.66, 0.68, sx, 0.34, 0, mats.iron, chestGroup, false);
   }
   addTrackedBox(track, 0.12, 0.14, 0.05, 0, 0.52, 0.335, mats.brass, chestGroup, false);
+
+  // --- G2. WOVEN SEAGRASS STORAGE BASKETS (Beside Chest & Left Shelving) ---
+  const buildWovenBasket = (bx: number, bz: number, radius: number, height: number, withLinen: boolean) => {
+    const bg = new THREE.Group();
+    bg.position.set(bx, 0, bz);
+    const body = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(radius, radius * 0.78, height, 14, 1, false)),
+      mats.wovenMat,
+    );
+    body.position.y = height * 0.5;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    bg.add(body);
+    const rim = new THREE.Mesh(track(new THREE.TorusGeometry(radius, 0.018, 8, 16)), mats.bamboo);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = height;
+    bg.add(rim);
+    if (withLinen) {
+      const roll = new THREE.Mesh(track(new THREE.CylinderGeometry(0.065, 0.065, height * 0.85, 10)), mats.linen);
+      roll.position.set(-0.05, height * 0.68, 0.02);
+      roll.rotation.z = 0.22;
+      bg.add(roll);
+      const roll2 = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.06, height * 0.78, 10)), mats.quilt);
+      roll2.position.set(0.06, height * 0.64, -0.03);
+      roll2.rotation.z = -0.18;
+      bg.add(roll2);
+    }
+    group.add(bg);
+  };
+  buildWovenBasket(-1.62, 2.66, 0.22, 0.36, true);
+  buildWovenBasket(-3.55, 0.52, 0.20, 0.32, false);
+
+  // --- G3. POTTED TROPICAL INDOOR PLANT (Sunlit Front-Right Window Corner) ---
+  const plantGroup = new THREE.Group();
+  plantGroup.position.set(3.56, 0, 2.64);
+  group.add(plantGroup);
+  const potPts = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.14, 0.0),
+    new THREE.Vector2(0.20, 0.32),
+    new THREE.Vector2(0.225, 0.36),
+    new THREE.Vector2(0.215, 0.40),
+    new THREE.Vector2(0.175, 0.40),
+  ];
+  const potMesh = new THREE.Mesh(track(new THREE.LatheGeometry(potPts, 16)), mats.clay);
+  potMesh.castShadow = true;
+  potMesh.receiveShadow = true;
+  plantGroup.add(potMesh);
+  const soilMat = track(new THREE.MeshStandardMaterial({ color: 0x3a2a1d, roughness: 0.96 }));
+  const soilDisk = new THREE.Mesh(track(new THREE.CylinderGeometry(0.175, 0.17, 0.04, 12)), soilMat);
+  soilDisk.position.y = 0.36;
+  plantGroup.add(soilDisk);
+
+  const leafMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x2f6b3a,
+      roughness: 0.56,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const stemMat = track(new THREE.MeshStandardMaterial({ color: 0x3b6935, roughness: 0.72 }));
+  const leafShape = new THREE.Shape();
+  leafShape.moveTo(0, 0);
+  leafShape.quadraticCurveTo(0.14, 0.08, 0.11, 0.26);
+  leafShape.quadraticCurveTo(0.06, 0.38, 0, 0.42);
+  leafShape.quadraticCurveTo(-0.06, 0.38, -0.11, 0.26);
+  leafShape.quadraticCurveTo(-0.14, 0.08, 0, 0);
+  const leafGeo = track(new THREE.ShapeGeometry(leafShape, 6));
+  for (let li = 0; li < 7; li++) {
+    const ang = (li / 7) * Math.PI * 2 + 0.3;
+    const stemLen = 0.38 + (li % 3) * 0.11;
+    const tilt = 0.35 + (li % 2) * 0.22;
+    const frond = new THREE.Group();
+    frond.position.set(0, 0.36, 0);
+    frond.rotation.y = ang;
+    const stem = new THREE.Mesh(track(new THREE.CylinderGeometry(0.008, 0.012, stemLen, 6)), stemMat);
+    stem.position.set(0, stemLen * 0.46, Math.sin(tilt) * stemLen * 0.32);
+    stem.rotation.x = tilt;
+    frond.add(stem);
+    const blade = new THREE.Mesh(leafGeo, leafMat);
+    blade.position.set(0, stemLen * 0.88, Math.sin(tilt) * stemLen * 0.64);
+    blade.rotation.x = tilt + 0.68;
+    blade.scale.setScalar(0.85 + (li % 3) * 0.15);
+    frond.add(blade);
+    plantGroup.add(frond);
+  }
+
+  // --- G4. WORKING HANDCRAFTED WOODEN WALL CLOCK (Mounted on solid cedar planking beside rear window) ---
+  const clockGroup = new THREE.Group();
+  clockGroup.position.set(-1.68, 2.28, -3.24);
+  group.add(clockGroup);
+  const clockTex = track(createClockFaceTexture());
+  const clockCase = new THREE.Mesh(track(new THREE.CylinderGeometry(0.24, 0.25, 0.055, 22)), mats.teakTimber);
+  clockCase.rotation.x = Math.PI / 2;
+  clockCase.castShadow = true;
+  clockGroup.add(clockCase);
+  const clockBezel = new THREE.Mesh(track(new THREE.TorusGeometry(0.225, 0.015, 8, 24)), mats.brass);
+  clockBezel.position.z = 0.026;
+  clockGroup.add(clockBezel);
+  const clockDial = new THREE.Mesh(
+    track(new THREE.CircleGeometry(0.215, 22)),
+    track(new THREE.MeshStandardMaterial({ map: clockTex, roughness: 0.72 })),
+  );
+  clockDial.position.z = 0.03;
+  clockGroup.add(clockDial);
+  // Pivoting hour & minute hands driven from real game timeOfDay!
+  const clockHourHand = new THREE.Group();
+  clockHourHand.position.z = 0.036;
+  const hBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.016, 0.115, 0.008)), mats.iron);
+  hBar.position.y = 0.048;
+  clockHourHand.add(hBar);
+  clockGroup.add(clockHourHand);
+
+  const clockMinuteHand = new THREE.Group();
+  clockMinuteHand.position.z = 0.042;
+  const mBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.011, 0.165, 0.008)), mats.iron);
+  mBar.position.y = 0.072;
+  clockMinuteHand.add(mBar);
+  clockGroup.add(clockMinuteHand);
+
+  const centerPin = new THREE.Mesh(track(new THREE.CylinderGeometry(0.014, 0.014, 0.02, 10)), mats.brass);
+  centerPin.rotation.x = Math.PI / 2;
+  centerPin.position.z = 0.042;
+  clockGroup.add(centerPin);
+
+  // --- G5. HANGING WOVEN-RATTAN & BRASS CENTRAL PENDANT LANTERN (Solar-Backed Night Glow) ---
+  const pendantGroup = new THREE.Group();
+  pendantGroup.position.set(0.12, 2.74, 0.08);
+  group.add(pendantGroup);
+  // Iron suspension rod rising to overhead roof tie beam
+  const pendantRod = new THREE.Mesh(track(new THREE.CylinderGeometry(0.012, 0.012, 1.05, 8)), mats.iron);
+  pendantRod.position.y = 0.54;
+  pendantGroup.add(pendantRod);
+  // Brass ceiling canopy & lamp socket collar
+  const pCollar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.055, 0.065, 0.07, 12)), mats.brass);
+  pCollar.position.y = 0.05;
+  pendantGroup.add(pCollar);
+  // Open woven rattan dome shade (bell profile)
+  const shadePts = [
+    new THREE.Vector2(0.06, 0.04),
+    new THREE.Vector2(0.18, -0.02),
+    new THREE.Vector2(0.26, -0.14),
+    new THREE.Vector2(0.28, -0.24),
+  ];
+  const shadeMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xc9a36b,
+      roughness: 0.9,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const pendantShade = new THREE.Mesh(track(new THREE.LatheGeometry(shadePts, 18)), shadeMat);
+  pendantShade.castShadow = true;
+  pendantGroup.add(pendantShade);
+  const shadeRim = new THREE.Mesh(track(new THREE.TorusGeometry(0.28, 0.014, 8, 20)), mats.teakTimber);
+  shadeRim.rotation.x = Math.PI / 2;
+  shadeRim.position.y = -0.24;
+  pendantGroup.add(shadeRim);
+
+  const pendantBulbMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xfff3d4,
+      emissive: 0xffb858,
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    }),
+  );
+  const pendantBulb = new THREE.Mesh(track(new THREE.SphereGeometry(0.068, 12, 10)), pendantBulbMat);
+  pendantBulb.position.y = -0.10;
+  pendantGroup.add(pendantBulb);
+
+  const pendantLight = new THREE.PointLight(0xffbe6b, 2.2, 12.5, 1.6);
+  pendantLight.position.set(0.12, 2.48, 0.08);
+  group.add(pendantLight);
 
   // --- H. FRONT PATIO SIDE TABLE + VINTAGE WOODEN TAMIL RADIO (Right Side of Porch) ---
   const patioTableX = 2.45;
@@ -742,6 +1021,10 @@ export function buildHouseInteriorAndPatioProps(
     interiorLight,
     porchLight,
     windowFillLight,
+    pendantLight,
+    pendantBulbMat,
+    clockHourHand,
+    clockMinuteHand,
     tableX,
     tableZ,
     patioTableX,

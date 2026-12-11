@@ -80,6 +80,10 @@ export function computeGrassDensityAt(x: number, z: number): number {
   const y = groundHeightAt(x, z);
   if (y < 1.25 || y > 26.5) return 0;
   if (isInsideHouseFootprint(x, z, 2.1)) return 0;
+  // Keep wooden scooter parking shed deck & drive-in apron completely clear of grass tufts
+  if (Math.abs(x - (HOUSE_CENTER.x + 7.45)) <= 2.25 && Math.abs(z - (HOUSE_CENTER.z + 2.15)) <= 2.45) {
+    return 0;
+  }
   if (trailFactorAt(x, z) > 0.36) return 0;
   if (FRESHWATER_SPOTS.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius + 0.6)) return 0;
 

@@ -57,6 +57,8 @@ export interface HouseRig {
     radioPlaying?: boolean,
     isRaining?: boolean,
     daylightFactor?: number,
+    timeOfDay?: number,
+    solarPowerAvailable?: boolean,
   ) => void;
   dispose: () => void;
 }
@@ -1028,8 +1030,18 @@ export function buildCosyWoodenHouse(
   }
 
   // ============================================================================
-  // 7. COZY HANDCRAFTED INTERIOR & FRONT PATIO TAMIL RADIO
+  // 7. COZY HANDCRAFTED INTERIOR, INTERIOR BASEBOARDS & FRONT PATIO TAMIL RADIO
   // ============================================================================
+  // Subtle perimeter hardwood interior baseboards & ceiling tie-beam iron straps
+  addBox(W - 0.36, 0.11, 0.04, 0, 0.055, -HOUSE_HALF_D + 0.14, mats.teakTimber, group, false);
+  addBox(0.04, 0.11, D - 0.36, -HOUSE_HALF_W + 0.14, 0.055, 0, mats.teakTimber, group, false);
+  addBox(0.04, 0.11, D - 0.36, HOUSE_HALF_W - 0.14, 0.055, 0, mats.teakTimber, group, false);
+  addBox(HOUSE_HALF_W - 0.92, 0.11, 0.04, -HOUSE_HALF_W * 0.5 - 0.36, 0.055, HOUSE_HALF_D - 0.14, mats.teakTimber, group, false);
+  addBox(HOUSE_HALF_W - 0.92, 0.11, 0.04, HOUSE_HALF_W * 0.5 + 0.36, 0.055, HOUSE_HALF_D - 0.14, mats.teakTimber, group, false);
+  for (const bz of [-2.2, 0.08, 2.2]) {
+    addBox(0.22, 0.18, 0.16, 0, wallH + 0.02, bz, mats.iron, group, false);
+  }
+
   const props = buildHouseInteriorAndPatioProps(track, mats, group, HOUSE_HALF_D);
 
   // ============================================================================
@@ -1131,6 +1143,8 @@ export function buildCosyWoodenHouse(
     radioPlaying = false,
     isRaining = false,
     daylightFactor = isNight ? 0.0 : 1.0,
+    timeOfDay = 8.0,
+    solarPowerAvailable = true,
   ) => {
     const targetAngle = state.doorOpen ? -Math.PI * 0.58 : 0;
     currentDoorAngle = THREE.MathUtils.damp(currentDoorAngle, targetAngle, 7.5, dt);
@@ -1148,19 +1162,30 @@ export function buildCosyWoodenHouse(
     mats.thatch.color.copy(dryThatch).lerp(wetThatch, wetness);
     mats.thatch.roughness = THREE.MathUtils.lerp(0.97, 0.86, wetness);
 
+    // Working wooden wall clock hands synced continuously to game timeOfDay
+    const hours12 = ((timeOfDay % 12) + 12) % 12;
+    const mins = (timeOfDay - Math.floor(timeOfDay)) * 60;
+    props.clockHourHand.rotation.z = -(hours12 / 12) * Math.PI * 2;
+    props.clockMinuteHand.rotation.z = -(mins / 60) * Math.PI * 2;
+
     // Subtle organic flame flicker for interior oil lamp & hanging porch hurricane lantern
     const flicker = 0.95 + Math.sin(performance.now() * 0.009) * 0.05;
-    const lampBoost = isNight ? 1.48 : 0.72;
+    const lampBoost = isNight ? 1.48 : isRaining ? 1.05 : 0.72;
     props.interiorLight.intensity = state.interiorLampOn ? 3.5 * lampBoost * flicker : 0;
     mats.interiorLampGlass.emissiveIntensity = state.interiorLampOn ? (isNight ? 1.85 : 1.25) : 0.05;
+
+    // Central woven-rattan pendant lantern (powered by the shed solar battery bank when interior light is on)
+    const pendantOn = state.interiorLampOn && solarPowerAvailable && (isNight || isRaining || daylightFactor < 0.65);
+    props.pendantLight.intensity = pendantOn ? (isNight ? 3.1 : 1.85) : state.interiorLampOn ? 0.65 : 0;
+    props.pendantBulbMat.emissiveIntensity = pendantOn ? (isNight ? 2.1 : 1.35) : state.interiorLampOn ? 0.55 : 0.04;
 
     props.porchLight.intensity = state.porchLampOn ? 2.8 * lampBoost * flicker : 0;
     mats.porchLampGlass.emissiveIntensity = state.porchLampOn ? (isNight ? 1.75 : 1.2) : 0.05;
 
     // Natural daylight fill streaming inside through the 5 glass windows & open doorway during daytime
     const doorBonus = state.doorOpen ? 0.35 : 0.0;
-    const rainDim = isRaining ? 0.55 : 1.0;
-    props.windowFillLight.intensity = Math.max(0, daylightFactor) * (1.05 + doorBonus) * rainDim;
+    const rainDim = isRaining ? 0.62 : 1.0;
+    props.windowFillLight.intensity = Math.max(0, daylightFactor) * (1.15 + doorBonus) * rainDim;
 
     // Warm backlit tuning dial glow & gentle pulse when live Tamil songs are playing on the patio radio
     mats.radioDialGlow.emissiveIntensity = radioPlaying

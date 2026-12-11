@@ -5,7 +5,6 @@ import type {
   FingerName,
   HandBoneRig,
   HandFingerPose,
-  HandSide,
   ThumbJointAngles,
 } from './handTypes';
 
@@ -13,22 +12,22 @@ const _euler = new THREE.Euler();
 const _targetQuat = new THREE.Quaternion();
 const _deltaQuat = new THREE.Quaternion();
 
-/** Anatomical phalanx lengths (in meters) used by the cylindrical handle-wrap IK solver */
+/** Anatomical phalanx lengths (in meters) matching human_hand_rig.glb bone measurements */
 export const FINGER_PHALANX_LENGTHS: Record<FingerName, [number, number, number]> = {
-  thumb: [0.032, 0.028, 0.023],
-  index: [0.036, 0.024, 0.018],
-  middle: [0.041, 0.027, 0.019],
-  ring: [0.037, 0.025, 0.018],
-  pinky: [0.029, 0.019, 0.015],
+  thumb: [0.055, 0.028, 0.022],
+  index: [0.050, 0.025, 0.019],
+  middle: [0.053, 0.026, 0.024],
+  ring: [0.049, 0.026, 0.023],
+  pinky: [0.042, 0.022, 0.020],
 };
 
 /** Anatomical finger tissue half-thickness (in meters) so skin rests tangent to handle, never penetrating */
 export const FINGER_TISSUE_RADIUS: Record<FingerName, number> = {
-  thumb: 0.0092,
-  index: 0.0076,
-  middle: 0.008,
-  ring: 0.0075,
-  pinky: 0.0064,
+  thumb: 0.0096,
+  index: 0.0078,
+  middle: 0.0082,
+  ring: 0.0077,
+  pinky: 0.0066,
 };
 
 /**
@@ -50,9 +49,10 @@ export function solveFingerWrapIK(
   const tight = THREE.MathUtils.clamp(gripTightness, 0, 1.15);
 
   // Chord-derived joint angles keep every phalanx segment cleanly outside R_eff
-  const rawMcp = 2 * Math.atan2(l1 * 0.46, rEff) * 0.92;
-  const rawPip = 2 * Math.atan2((l1 + l2) * 0.34, rEff) * 1.05;
-  const rawDip = 2 * Math.atan2((l2 + l3) * 0.3, rEff) * 0.85;
+  // Calibrated against human_hand_rig.glb's natural slightly-curved bind pose
+  const rawMcp = 2 * Math.atan2(l1 * 0.36, rEff) * 0.88;
+  const rawPip = 2 * Math.atan2((l1 + l2) * 0.28, rEff) * 0.98;
+  const rawDip = 2 * Math.atan2((l2 + l3) * 0.25, rEff) * 0.78;
 
   // Natural anatomical joint flexion caps (MCP <= 1.38 rad, PIP <= 1.72 rad, DIP <= 1.25 rad)
   return {
@@ -75,10 +75,10 @@ export function solveThumbOppositionIK(
   const wrapScale = THREE.MathUtils.clamp(0.024 / rEff, 0.48, 1.18);
 
   return {
-    cmcFlex: THREE.MathUtils.clamp(0.32 + 0.38 * pressStrength * wrapScale, 0.05, 0.92),
-    cmcOppose: THREE.MathUtils.clamp(0.22 + 0.68 * opposition * Math.min(1.05, wrapScale), -0.1, 1.05),
-    mcpFlex: THREE.MathUtils.clamp(0.18 + 0.56 * pressStrength * wrapScale, 0.02, 0.95),
-    ipFlex: THREE.MathUtils.clamp(0.12 + 0.52 * pressStrength * wrapScale, 0.02, 0.98),
+    cmcFlex: THREE.MathUtils.clamp(0.28 + 0.36 * pressStrength * wrapScale, 0.05, 0.92),
+    cmcOppose: THREE.MathUtils.clamp(0.22 + 0.66 * opposition * Math.min(1.05, wrapScale), -0.1, 1.05),
+    mcpFlex: THREE.MathUtils.clamp(0.16 + 0.52 * pressStrength * wrapScale, 0.02, 0.95),
+    ipFlex: THREE.MathUtils.clamp(0.10 + 0.46 * pressStrength * wrapScale, 0.02, 0.98),
   };
 }
 
@@ -141,8 +141,70 @@ export function blendFingerPoses(
   };
 }
 
+/**
+ * Pure bone-axis mapping for `human_hand_rig.glb` finger joints (+Y finger length, -Z palm, -X thumb, +X pinky).
+ * Because the Left Hand rig lives inside an X-mirrored container (scale.x = -1),
+ * local `-X` flexion and local `-Z` splay automatically mirror anatomically for BOTH hands without sign flipping!
+ */
+export function computeGlbFingerLocalDeltas(
+  angles: FingerJointAngles,
+  microFlex = 0,
+): {
+  mcpEuler: [number, number, number];
+  pipFlexX: number;
+  dipFlexX: number;
+  pipVolumeX: number;
+  dipVolumeX: number;
+} {
+  const mcpX = -(angles.mcpFlex + microFlex);
+  const pipX = -(angles.pipFlex + microFlex * 1.15);
+  const dipX = -(angles.dipFlex + microFlex * 0.75);
+  // In GLB space (+Y fingers), +Z tilts tip toward -X (thumb) and -Z tilts tip toward +X (pinky)
+  const splayZ = -angles.splay;
+
+  return {
+    mcpEuler: [mcpX, 0, splayZ],
+    pipFlexX: pipX,
+    dipFlexX: dipX,
+    // Volume-preserving deformer bones rotate at exact 50% of their partner joint (verified from GLB hand_articulation)
+    pipVolumeX: pipX * 0.5,
+    dipVolumeX: dipX * 0.5,
+  };
+}
+
+/**
+ * Pure bone-axis mapping for `human_hand_rig.glb` Thumb CMC/MCP/IP + volume deformers.
+ * Rest pose of RightHandThumb1 already angles thumb ~46 deg radially toward -X (`qz = +0.391`).
+ * Local -X flexes thumb toward palm, -Y pronates thumb pad to oppose fingers, -Z adducts across palm.
+ */
+export function computeGlbThumbLocalDeltas(
+  thumb: ThumbJointAngles,
+  microFlex = 0,
+  crankPinch = 0,
+): {
+  cmcEuler: [number, number, number];
+  mcpFlexX: number;
+  ipFlexX: number;
+  mcpVolumeX: number;
+  ipVolumeX: number;
+} {
+  const cmcX = -(thumb.cmcFlex * 0.78 + microFlex);
+  const cmcY = -(thumb.cmcOppose * 0.56);
+  const cmcZ = -(thumb.cmcOppose * 0.24);
+  const mcpX = -(thumb.mcpFlex * 0.92 + crankPinch);
+  const ipX = -(thumb.ipFlex * 0.9 + microFlex * 0.8);
+
+  return {
+    cmcEuler: [cmcX, cmcY, cmcZ],
+    mcpFlexX: mcpX,
+    ipFlexX: ipX,
+    mcpVolumeX: mcpX * 0.5,
+    ipVolumeX: ipX * 0.5,
+  };
+}
+
 export interface FingerController {
-  /** Updates all 15 finger bone quaternions smoothly using slerp + subtle alive breathing micro-motion */
+  /** Updates all articulated finger bones, volume deformers, and metacarpal cupping smoothly via slerp */
   applyPose: (
     rig: HandBoneRig,
     targetPose: HandFingerPose,
@@ -152,13 +214,14 @@ export interface FingerController {
       stiffness?: number;
       aliveIdleAmount?: number;
       reelCrankPhase?: number;
+      instantSnap?: boolean;
     },
   ) => void;
 }
 
 /**
- * Modular FingerController: drives 3 articulated joints per finger (15 bones per hand)
- * via quaternion spherical linear interpolation (slerp) relative to each bone's anatomical bind pose.
+ * Modular FingerController: drives 3 articulated joints per finger + 10 volume-preserving knuckle deformer bones
+ * + ring/pinky metacarpal palm cupping via quaternion slerp relative to each bone's GLB bind pose.
  */
 export function createFingerController(): FingerController {
   const slerpBone = (
@@ -172,66 +235,72 @@ export function createFingerController(): FingerController {
     _euler.set(rx, ry, rz, 'XYZ');
     _deltaQuat.setFromEuler(_euler);
     _targetQuat.copy(restQuat).multiply(_deltaQuat);
-    bone.quaternion.slerp(_targetQuat, alpha);
+    if (alpha >= 0.999) {
+      bone.quaternion.copy(_targetQuat);
+    } else {
+      bone.quaternion.slerp(_targetQuat, alpha);
+    }
   };
 
   const applyFingerChain = (
     chain: FingerBoneChain,
-    side: HandSide,
+    digitName: Exclude<FingerName, 'thumb'>,
     angles: FingerJointAngles,
     alpha: number,
     microFlex: number,
   ) => {
-    // Negative X rotation curls finger downward toward palm (-Y) along -Z finger axis
-    const mcp = -(angles.mcpFlex + microFlex);
-    const pip = -(angles.pipFlex + microFlex * 1.15);
-    const dip = -(angles.dipFlex + microFlex * 0.75);
-    // Splay fans digits outward away from hand centerline
-    const splayY = -side * angles.splay;
+    const d = computeGlbFingerLocalDeltas(angles, microFlex);
 
-    slerpBone(chain.mcp, chain.restMcp, mcp, splayY, 0, alpha);
-    slerpBone(chain.pip, chain.restPip, pip, 0, 0, alpha);
-    slerpBone(chain.dip, chain.restDip, dip, 0, 0, alpha);
+    // Subtle anatomical metacarpal palm cupping on ring & pinky during firm grips
+    if (chain.metacarpal && chain.restMetacarpal) {
+      const cupWeight = digitName === 'pinky' ? 0.14 : digitName === 'ring' ? 0.075 : 0;
+      const cupFlex = cupWeight > 0 ? -Math.min(1, angles.mcpFlex / 1.0) * cupWeight : 0;
+      slerpBone(chain.metacarpal, chain.restMetacarpal, cupFlex, 0, 0, alpha);
+    }
+
+    slerpBone(chain.mcp, chain.restMcp, d.mcpEuler[0], d.mcpEuler[1], d.mcpEuler[2], alpha);
+    slerpBone(chain.pip, chain.restPip, d.pipFlexX, 0, 0, alpha);
+    slerpBone(chain.dip, chain.restDip, d.dipFlexX, 0, 0, alpha);
+
+    // Drive volume-preserving joint deformer bones at exact 50% half-angle so skin & knuckles stay organic
+    if (chain.pipVolume && chain.restPipVolume) {
+      slerpBone(chain.pipVolume, chain.restPipVolume, d.pipVolumeX, 0, 0, alpha);
+    }
+    if (chain.dipVolume && chain.restDipVolume) {
+      slerpBone(chain.dipVolume, chain.restDipVolume, d.dipVolumeX, 0, 0, alpha);
+    }
   };
 
   const applyPose: FingerController['applyPose'] = (rig, targetPose, dt, time, options) => {
     const side = rig.side;
-    const stiffness = options?.stiffness ?? 15;
-    const alpha = 1 - Math.exp(-stiffness * Math.max(0.001, dt));
-    const idleAmt = options?.aliveIdleAmount ?? 0.022;
+    const stiffness = options?.stiffness ?? 16;
+    const alpha = options?.instantSnap ? 1 : 1 - Math.exp(-stiffness * Math.max(0.001, dt));
+    const idleAmt = options?.aliveIdleAmount ?? 0.02;
     const sidePhase = side === 1 ? 0 : 1.7;
 
-    // 1. Opposable 3-bone Thumb (CMC saddle opposition + MCP + IP)
-    const t = targetPose.thumb;
+    // 1. Opposable 3-bone Thumb (CMC saddle opposition + MCP + IP + 2 volume deformers)
     const thumbMicro = Math.sin(time * 1.65 + sidePhase) * idleAmt * 0.6;
     const crankPinch =
       options?.reelCrankPhase !== undefined ? Math.sin(options.reelCrankPhase) * 0.08 : 0;
+    const td = computeGlbThumbLocalDeltas(targetPose.thumb, thumbMicro, crankPinch);
 
-    // Thumb CMC curls inward (-X) and opposes across palm (+side * Y and slight pronation roll)
+    const thumbChain = rig.fingers.thumb;
     slerpBone(
-      rig.fingers.thumb.mcp,
-      rig.fingers.thumb.restMcp,
-      -(t.cmcFlex + thumbMicro),
-      -side * (t.cmcOppose * 0.72),
-      side * (t.cmcOppose * 0.45),
+      thumbChain.mcp,
+      thumbChain.restMcp,
+      td.cmcEuler[0],
+      td.cmcEuler[1],
+      td.cmcEuler[2],
       alpha,
     );
-    slerpBone(
-      rig.fingers.thumb.pip,
-      rig.fingers.thumb.restPip,
-      -(t.mcpFlex + crankPinch),
-      0,
-      0,
-      alpha,
-    );
-    slerpBone(
-      rig.fingers.thumb.dip,
-      rig.fingers.thumb.restDip,
-      -(t.ipFlex + thumbMicro * 0.8),
-      0,
-      0,
-      alpha,
-    );
+    slerpBone(thumbChain.pip, thumbChain.restPip, td.mcpFlexX, 0, 0, alpha);
+    slerpBone(thumbChain.dip, thumbChain.restDip, td.ipFlexX, 0, 0, alpha);
+    if (thumbChain.pipVolume && thumbChain.restPipVolume) {
+      slerpBone(thumbChain.pipVolume, thumbChain.restPipVolume, td.mcpVolumeX, 0, 0, alpha);
+    }
+    if (thumbChain.dipVolume && thumbChain.restDipVolume) {
+      slerpBone(thumbChain.dipVolume, thumbChain.restDipVolume, td.ipVolumeX, 0, 0, alpha);
+    }
 
     // 2. Index, Middle, Ring, Pinky with staggered subtle living micro-motion (never frozen!)
     const digits: Exclude<FingerName, 'thumb'>[] = ['index', 'middle', 'ring', 'pinky'];
@@ -244,7 +313,7 @@ export function createFingerController(): FingerController {
           : 0;
       applyFingerChain(
         rig.fingers[name],
-        side,
+        name,
         targetPose[name],
         alpha,
         micro + crankRipple,

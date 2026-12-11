@@ -147,6 +147,7 @@ export function IslandMinimap({ hud }: IslandMinimapProps) {
   const playerPos = worldToMapNorm(hud.playerX, hud.playerZ);
   const housePos = worldToMapNorm(HOUSE_CENTER.x, HOUSE_CENTER.z);
   const mountainPos = worldToMapNorm(MOUNTAIN_CENTER.x, MOUNTAIN_CENTER.z);
+  const wreckPos = worldToMapNorm(-27.5, 47.8);
   const dogPos = worldToMapNorm(hud.dogX, hud.dogZ);
   const scooterPos = worldToMapNorm(hud.scooterX, hud.scooterZ);
   const zoneName = getIslandZoneName(hud.playerX, hud.playerZ);
@@ -200,6 +201,18 @@ export function IslandMinimap({ hud }: IslandMinimapProps) {
               stroke="#1b140d"
               strokeWidth="0.7"
             />
+          </g>
+
+          {/* Abandoned Shipwreck Landmark */}
+          <g transform={`translate(${(wreckPos.u * 100).toFixed(2)}, ${(wreckPos.v * 100).toFixed(2)}) rotate(28)`}>
+            <path
+              d="M -3.1,0.2 L 3.1,0.2 L 2.1,2.2 L -2.2,2.2 Z"
+              fill="#b8926a"
+              stroke="#1a120b"
+              strokeWidth="0.55"
+            />
+            <line x1="0" y1="0.2" x2="0" y2="-2.8" stroke="#e2cfaf" strokeWidth="0.7" />
+            <polygon points="0,-2.6 2.1,-0.6 0,-0.6" fill="#dfd2b4" fillOpacity="0.82" />
           </g>
 
           {/* Placed / Lit Campfires */}

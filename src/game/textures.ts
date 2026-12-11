@@ -8,7 +8,10 @@ export interface TextureBundle {
   roofAlbedo: THREE.CanvasTexture;
   roofBump: THREE.CanvasTexture;
   terrainBump: THREE.CanvasTexture;
+  rockAlbedo: THREE.CanvasTexture;
   rockBump: THREE.CanvasTexture;
+  footprintDecal: THREE.CanvasTexture;
+  waterRipple: THREE.CanvasTexture;
   skinAlbedo: THREE.CanvasTexture;
   skinBump: THREE.CanvasTexture;
   furAlbedo: THREE.CanvasTexture;
@@ -289,15 +292,20 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Texture
   const roofBump = configureTexture(roofBC, false, maxAniso, 3, 2);
   all.push(roofAlbedo, roofBump);
 
-  // 4. Sand & Natural Terrain Micro-Relief Bump Map
-  const [terBC, terBCtx] = makeCanvas(256, 256);
-  const imgData = terBCtx.createImageData(256, 256);
-  for (let y = 0; y < 256; y++) {
-    for (let x = 0; x < 256; x++) {
-      const idx = (y * 256 + x) * 4;
-      const ripple = Math.sin(y * 0.25 + Math.sin(x * 0.12) * 1.4) * 24;
-      const grain = (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
-      const val = Math.max(0, Math.min(255, Math.round(128 + ripple + (grain - 0.5) * 48)));
+  // 4. High-Resolution Sand Ripple & Fine Mineral Grain Terrain Bump Map (512x512)
+  const [terBC, terBCtx] = makeCanvas(512, 512);
+  const imgData = terBCtx.createImageData(512, 512);
+  for (let y = 0; y < 512; y++) {
+    for (let x = 0; x < 512; x++) {
+      const idx = (y * 512 + x) * 4;
+      const windRipple = Math.sin(y * 0.14 + Math.sin(x * 0.06) * 2.1) * 20;
+      const crossRipple = Math.sin((x * 0.09 + y * 0.07) * 1.4) * 10;
+      const fineGrain = ((Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1 + 1) % 1;
+      const coarsePebble = ((Math.sin(Math.floor(x * 0.35) * 39.346 + Math.floor(y * 0.35) * 11.135) * 28461.23) % 1 + 1) % 1;
+      const val = Math.max(
+        0,
+        Math.min(255, Math.round(128 + windRipple + crossRipple + (fineGrain - 0.5) * 52 + (coarsePebble - 0.5) * 24)),
+      );
       imgData.data[idx] = val;
       imgData.data[idx + 1] = val;
       imgData.data[idx + 2] = val;
@@ -305,25 +313,157 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Texture
     }
   }
   terBCtx.putImageData(imgData, 0, 0);
-  const terrainBump = configureTexture(terBC, false, maxAniso, 28, 28);
+  const terrainBump = configureTexture(terBC, false, maxAniso, 34, 34);
   all.push(terrainBump);
 
-  // 5. Volcanic Rock Micro-Relief Bump
-  const [rockBC, rockBCtx] = makeCanvas(256, 256);
+  // 5. Stratified Volcanic Basalt Rock Albedo & Deep Crevice Micro-Relief Bump (512x512)
+  const [rockC, rockCtx] = makeCanvas(512, 512);
+  const [rockBC, rockBCtx] = makeCanvas(512, 512);
+  rockCtx.fillStyle = '#8b8882';
+  rockCtx.fillRect(0, 0, 512, 512);
   rockBCtx.fillStyle = '#808080';
-  rockBCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 600; i++) {
-    const x = (i * 97) % 256;
-    const y = (i * 53) % 256;
-    const r = 3 + (i % 11);
-    const shade = i % 2 === 0 ? 175 : 75;
-    rockBCtx.fillStyle = `rgba(${shade},${shade},${shade},0.22)`;
+  rockBCtx.fillRect(0, 0, 512, 512);
+
+  let rSeed = 9187;
+  const rRng = () => {
+    rSeed = (rSeed * 16807) % 2147483647;
+    return (rSeed - 1) / 2147483646;
+  };
+  // Layered mineral strata bands
+  for (let row = 0; row < 48; row++) {
+    const y = (row / 48) * 512;
+    const shade = Math.round(118 + (rRng() - 0.5) * 44);
+    rockCtx.fillStyle = `rgba(${shade}, ${shade - 2}, ${shade - 6}, 0.28)`;
+    rockCtx.fillRect(0, y, 512, 6 + rRng() * 14);
+  }
+  // Weathered mineral pits, basalt speckles & subtle coastal lichen mottling
+  for (let i = 0; i < 1600; i++) {
+    const x = rRng() * 512;
+    const y = rRng() * 512;
+    const rad = 2 + rRng() * 11;
+    const dark = i % 3 === 0;
+    const warm = i % 7 === 0;
+    rockCtx.fillStyle = warm
+      ? 'rgba(138, 126, 108, 0.16)'
+      : dark
+        ? 'rgba(54, 52, 50, 0.24)'
+        : 'rgba(166, 163, 156, 0.18)';
+    rockCtx.beginPath();
+    rockCtx.arc(x, y, rad, 0, Math.PI * 2);
+    rockCtx.fill();
+
+    const bVal = dark ? 52 : 184;
+    rockBCtx.fillStyle = `rgba(${bVal},${bVal},${bVal},0.25)`;
     rockBCtx.beginPath();
-    rockBCtx.arc(x, y, r, 0, Math.PI * 2);
+    rockBCtx.arc(x, y, rad * 0.9, 0, Math.PI * 2);
     rockBCtx.fill();
   }
-  const rockBump = configureTexture(rockBC, false, maxAniso, 3, 3);
-  all.push(rockBump);
+  // Sharp fractured rock crevices
+  for (let c = 0; c < 36; c++) {
+    let cx = rRng() * 512;
+    let cy = rRng() * 512;
+    rockCtx.strokeStyle = 'rgba(34, 33, 32, 0.58)';
+    rockCtx.lineWidth = 1.2 + rRng() * 1.8;
+    rockCtx.beginPath();
+    rockCtx.moveTo(cx, cy);
+    rockBCtx.strokeStyle = 'rgba(20, 20, 20, 0.72)';
+    rockBCtx.lineWidth = 2.2;
+    rockBCtx.beginPath();
+    rockBCtx.moveTo(cx, cy);
+    for (let s = 0; s < 6; s++) {
+      cx += (rRng() - 0.35) * 42;
+      cy += (rRng() - 0.5) * 26;
+      rockCtx.lineTo(cx, cy);
+      rockBCtx.lineTo(cx, cy);
+    }
+    rockCtx.stroke();
+    rockBCtx.stroke();
+  }
+  const rockAlbedo = configureTexture(rockC, true, maxAniso, 2, 2);
+  const rockBump = configureTexture(rockBC, false, maxAniso, 2, 2);
+  all.push(rockAlbedo, rockBump);
+
+  // 5b. Anatomical Sand Footprint Impression Decal (128x128: dark recessed sole/toes + subtle sunlit displaced rim)
+  const [fpC, fpCtx] = makeCanvas(128, 128);
+  fpCtx.clearRect(0, 0, 128, 128);
+  // Subtle warm raised displaced sand ridge around perimeter
+  const rimGrad = fpCtx.createRadialGradient(64, 66, 20, 64, 66, 54);
+  rimGrad.addColorStop(0, 'rgba(225, 204, 165, 0.0)');
+  rimGrad.addColorStop(0.72, 'rgba(232, 212, 174, 0.24)');
+  rimGrad.addColorStop(1, 'rgba(232, 212, 174, 0.0)');
+  fpCtx.fillStyle = rimGrad;
+  fpCtx.beginPath();
+  fpCtx.ellipse(64, 66, 36, 54, 0, 0, Math.PI * 2);
+  fpCtx.fill();
+
+  // Heel depression
+  const heelGrad = fpCtx.createRadialGradient(64, 96, 3, 64, 96, 20);
+  heelGrad.addColorStop(0, 'rgba(64, 48, 30, 0.88)');
+  heelGrad.addColorStop(0.65, 'rgba(78, 60, 38, 0.62)');
+  heelGrad.addColorStop(1, 'rgba(78, 60, 38, 0)');
+  fpCtx.fillStyle = heelGrad;
+  fpCtx.beginPath();
+  fpCtx.ellipse(64, 96, 15, 20, 0, 0, Math.PI * 2);
+  fpCtx.fill();
+
+  // Outer arch bridge (natural human foot narrows on medial arch)
+  const archGrad = fpCtx.createRadialGradient(57, 72, 2, 57, 72, 16);
+  archGrad.addColorStop(0, 'rgba(74, 57, 36, 0.70)');
+  archGrad.addColorStop(1, 'rgba(74, 57, 36, 0)');
+  fpCtx.fillStyle = archGrad;
+  fpCtx.beginPath();
+  fpCtx.ellipse(57, 72, 11, 18, 0.12, 0, Math.PI * 2);
+  fpCtx.fill();
+
+  // Forefoot / ball of foot depression
+  const ballGrad = fpCtx.createRadialGradient(65, 48, 4, 65, 48, 22);
+  ballGrad.addColorStop(0, 'rgba(60, 45, 28, 0.90)');
+  ballGrad.addColorStop(0.68, 'rgba(78, 60, 38, 0.58)');
+  ballGrad.addColorStop(1, 'rgba(78, 60, 38, 0)');
+  fpCtx.fillStyle = ballGrad;
+  fpCtx.beginPath();
+  fpCtx.ellipse(65, 48, 20, 17, -0.1, 0, Math.PI * 2);
+  fpCtx.fill();
+
+  // Five distinct toe impressions (big toe on right/medial side; mirrored for left foot via scaleX)
+  const toes: [number, number, number, number][] = [
+    [77, 23, 7.2, 8.5],
+    [66, 20, 4.6, 5.8],
+    [57, 23, 4.2, 5.2],
+    [49, 28, 3.8, 4.6],
+    [43, 35, 3.4, 4.1],
+  ];
+  for (const [tx, ty, rx, ry] of toes) {
+    const tGrad = fpCtx.createRadialGradient(tx, ty, 1, tx, ty, Math.max(rx, ry));
+    tGrad.addColorStop(0, 'rgba(58, 43, 26, 0.85)');
+    tGrad.addColorStop(0.75, 'rgba(76, 58, 36, 0.45)');
+    tGrad.addColorStop(1, 'rgba(76, 58, 36, 0)');
+    fpCtx.fillStyle = tGrad;
+    fpCtx.beginPath();
+    fpCtx.ellipse(tx, ty, rx, ry, 0, 0, Math.PI * 2);
+    fpCtx.fill();
+  }
+  const footprintDecal = new THREE.CanvasTexture(fpC);
+  footprintDecal.colorSpace = THREE.SRGBColorSpace;
+  footprintDecal.anisotropy = maxAniso;
+  all.push(footprintDecal);
+
+  // 5c. Expanding Translucent Water Ripple Ring Texture (128x128)
+  const [wrC, wrCtx] = makeCanvas(128, 128);
+  wrCtx.clearRect(0, 0, 128, 128);
+  const drawRing = (r: number, width: number, alpha: number) => {
+    wrCtx.strokeStyle = `rgba(225, 246, 250, ${alpha})`;
+    wrCtx.lineWidth = width;
+    wrCtx.beginPath();
+    wrCtx.arc(64, 64, r, 0, Math.PI * 2);
+    wrCtx.stroke();
+  };
+  drawRing(52, 3.5, 0.72);
+  drawRing(40, 2.2, 0.42);
+  drawRing(27, 1.5, 0.22);
+  const waterRipple = new THREE.CanvasTexture(wrC);
+  waterRipple.colorSpace = THREE.SRGBColorSpace;
+  all.push(waterRipple);
 
   // 6. Realistic Human Skin Texture (warm sunlit coastal skin tone + subtle pores)
   const [skinC, skinCtx] = makeCanvas(256, 256);
@@ -478,7 +618,10 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Texture
     roofAlbedo,
     roofBump,
     terrainBump,
+    rockAlbedo,
     rockBump,
+    footprintDecal,
+    waterRipple,
     skinAlbedo,
     skinBump,
     furAlbedo,

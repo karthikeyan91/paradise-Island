@@ -61,6 +61,7 @@ export function mapNormToWorld(u: number, v: number): { x: number; z: number } {
  */
 export function getIslandZoneName(x: number, z: number): string {
   if (isInsideHouseFootprint(x, z, 2.5)) return 'Wooden Cabin';
+  if (Math.hypot(x - -27.5, z - 47.8) < 13.5) return 'Shipwreck Cove';
   for (const spot of FRESHWATER_SPOTS) {
     if (Math.hypot(x - spot.x, z - spot.z) <= spot.radius + 4.5) {
       return spot.name;

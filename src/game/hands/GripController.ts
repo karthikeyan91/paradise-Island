@@ -30,11 +30,11 @@ export const REEL_CRANK_PINCH_POSE: HandFingerPose = {
   pinky: { mcpFlex: 0.62, pipFlex: 0.76, dipFlex: 0.45, splay: 0.10 },
 };
 
-/** Precision knife grip: middle/ring/pinky tightly wrap handle, index rests along spine/bolster, thumb presses firmly */
+/** Precision knife grip: all 4 fingers hug the contoured handle below the brass bolster, thumb presses firmly */
 const KNIFE_RIGHT_FINGERS: HandFingerPose = {
-  thumb: solveThumbOppositionIK(0.013, 0.76, 0.92),
-  index: { mcpFlex: 0.52, pipFlex: 0.68, dipFlex: 0.38, splay: -0.08 },
-  middle: solveFingerWrapIK('middle', 0.0135, 1.04, 0.0),
+  thumb: solveThumbOppositionIK(0.013, 0.84, 0.96),
+  index: { mcpFlex: 0.78, pipFlex: 0.96, dipFlex: 0.62, splay: -0.04 },
+  middle: solveFingerWrapIK('middle', 0.0135, 1.06, 0.0),
   ring: solveFingerWrapIK('ring', 0.013, 1.08, 0.03),
   pinky: solveFingerWrapIK('pinky', 0.012, 1.1, 0.07),
 };
@@ -86,12 +86,12 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 0.0,
     twoHanded: false,
     rightHand: {
-      position: [0.235, -0.255, -0.395],
+      position: [0.225, -0.215, -0.405],
       rotation: [0.16, 0.28, 0.44],
       wristBend: [0.05, 0.04, 0.0],
     },
     leftHand: {
-      position: [-0.235, -0.255, -0.395],
+      position: [-0.225, -0.215, -0.405],
       rotation: [0.16, -0.28, -0.44],
       wristBend: [0.05, -0.04, 0.0],
     },
@@ -101,7 +101,7 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     toolSocketRotation: [0, 0, 0],
   },
 
-  // STONE AXE: Right hand tightly grips upper leather wrap; Left hand visibly supports lower leather wrap!
+  // STONE AXE: Right hand tightly grips upper leather wrap; Left hand visibly supports lower leather wrap above hotbar!
   // Tool shaft runs along hand -X (exiting out thumb/index side) so all 10 fingers wrap cylindrically around shaft.
   axe: {
     category: 'axe',
@@ -109,31 +109,31 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 2.1,
     twoHanded: true,
     rightHand: {
-      position: [0.168, -0.115, -0.445],
-      rotation: [0.16, 0.36, -1.96],
+      position: [0.172, -0.072, -0.46],
+      rotation: [0.16, 0.36, -1.92],
       wristBend: [-0.08, -0.08, 0.04],
     },
     leftHand: {
-      position: [0.04, -0.215, -0.445],
-      rotation: [0.18, -0.28, 1.18],
+      position: [0.035, -0.178, -0.46],
+      rotation: [0.18, -0.34, 1.24],
       wristBend: [-0.06, 0.08, -0.04],
     },
     rightFingers: buildHandleWrapPose(0.0145, {
-      tightness: 1.06,
+      tightness: 1.08,
       thumbOpposition: 0.94,
       thumbPress: 1.04,
       cascade: 0.05,
     }),
     leftFingers: buildHandleWrapPose(0.0155, {
-      tightness: 0.98,
-      thumbOpposition: 0.88,
-      thumbPress: 0.94,
+      tightness: 1.02,
+      thumbOpposition: 0.9,
+      thumbPress: 0.96,
       cascade: 0.04,
     }),
-    toolSocketOffset: [0.0, -0.012, -0.022],
+    toolSocketOffset: [0.0, -0.015, -0.022],
     toolSocketRotation: [0.06, 0.0, Math.PI / 2],
-    leftSupportPointOnTool: [0, -0.125, 0],
-    leftSupportWeight: 0.82,
+    leftSupportPointOnTool: [0, -0.108, 0],
+    leftSupportWeight: 0.9,
   },
 
   // HAMMER / CAMP MALLET: Firm upright power grip with straight neutral wrist for driving strikes
@@ -143,12 +143,12 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 1.45,
     twoHanded: false,
     rightHand: {
-      position: [0.195, -0.155, -0.425],
+      position: [0.195, -0.135, -0.43],
       rotation: [0.14, 0.24, -1.52],
       wristBend: [-0.06, -0.08, 0.04],
     },
     leftHand: {
-      position: [-0.215, -0.235, -0.405],
+      position: [-0.225, -0.245, -0.41],
       rotation: [0.18, -0.32, -0.42],
       wristBend: [0.04, -0.05, 0],
     },
@@ -160,7 +160,7 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
       cascade: 0.04,
     }),
     leftFingers: RELAXED_FINGER_POSE,
-    toolSocketOffset: [0.0, -0.012, -0.022],
+    toolSocketOffset: [0.0, -0.015, -0.022],
     toolSocketRotation: [0.04, 0.0, Math.PI / 2],
   },
 
@@ -171,18 +171,18 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 0.35,
     twoHanded: false,
     rightHand: {
-      position: [0.168, -0.152, -0.405],
+      position: [0.166, -0.132, -0.412],
       rotation: [0.14, 0.38, -1.44],
       wristBend: [0.06, -0.1, 0.08],
     },
     leftHand: {
-      position: [-0.21, -0.23, -0.405],
-      rotation: [0.18, -0.36, -0.36],
+      position: [-0.228, -0.248, -0.41],
+      rotation: [0.18, -0.34, -0.38],
       wristBend: [0.06, -0.04, 0.0],
     },
     rightFingers: KNIFE_RIGHT_FINGERS,
     leftFingers: RELAXED_FINGER_POSE,
-    toolSocketOffset: [0.0, -0.011, -0.022],
+    toolSocketOffset: [0.003, -0.014, -0.022],
     toolSocketRotation: [0.0, 0.16, 1.48],
   },
 
@@ -193,21 +193,21 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 0.85,
     twoHanded: true,
     rightHand: {
-      position: [0.175, -0.195, -0.395],
+      position: [0.182, -0.155, -0.41],
       rotation: [0.14, 0.12, 0.52],
       wristBend: [0.08, -0.06, 0.04],
     },
     leftHand: {
-      position: [0.01, -0.215, -0.475],
-      rotation: [0.18, -0.58, -0.62],
-      wristBend: [0.12, 0.08, -0.14],
+      position: [0.015, -0.175, -0.48],
+      rotation: [0.16, -0.66, -0.32],
+      wristBend: [0.1, 0.08, -0.12],
     },
     rightFingers: FISHING_ROD_RIGHT_FINGERS,
     leftFingers: REEL_CRANK_PINCH_POSE,
     toolSocketOffset: [0.002, -0.02, -0.045],
     toolSocketRotation: [0.04, 0.02, 0.0],
-    leftSupportPointOnTool: [-0.048, -0.024, -0.155],
-    leftSupportWeight: 0.85,
+    leftSupportPointOnTool: [-0.045, -0.022, -0.155],
+    leftSupportWeight: 0.9,
   },
 
   // FISH (Raw & Cooked): Natural two-hand cradling/supporting grip clearly cradling the fish body!
@@ -217,12 +217,12 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 0.95,
     twoHanded: true,
     rightHand: {
-      position: [0.125, -0.168, -0.415],
+      position: [0.125, -0.155, -0.42],
       rotation: [0.16, 0.42, 0.08],
       wristBend: [0.14, 0.06, -0.22],
     },
     leftHand: {
-      position: [-0.075, -0.178, -0.44],
+      position: [-0.075, -0.165, -0.445],
       rotation: [0.16, -0.46, -0.08],
       wristBend: [0.14, -0.05, 0.22],
     },
@@ -241,40 +241,40 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 0.65,
     twoHanded: false,
     rightHand: {
-      position: [0.195, -0.16, -0.415],
+      position: [0.195, -0.138, -0.42],
       rotation: [0.16, 0.28, -1.48],
       wristBend: [0.04, -0.08, 0.04],
     },
     leftHand: {
-      position: [-0.22, -0.235, -0.405],
+      position: [-0.228, -0.245, -0.41],
       rotation: [0.16, -0.3, -0.42],
       wristBend: [0.05, -0.04, 0],
     },
     rightFingers: buildHandleWrapPose(0.0185, {
       tightness: 0.96,
-      thumbOpposition: 0.85,
-      thumbPress: 0.9,
-      splayScale: 1.15,
+      thumbOpposition: 0.86,
+      thumbPress: 0.92,
+      splayScale: 1.12,
       cascade: 0.06,
     }),
     leftFingers: RELAXED_FINGER_POSE,
-    toolSocketOffset: [0.0, -0.013, -0.024],
+    toolSocketOffset: [0.0, -0.018, -0.024],
     toolSocketRotation: [0.08, 0.0, Math.PI / 2],
   },
 
-  // ROASTING STICK / COOKING OVER FIRE: Right hand turns wooden skewer; left hand helps steady when roasting!
+  // ROASTING STICK / COOKING OVER FIRE: Right hand turns wooden skewer; left hand steadies shaft above hotbar!
   roasting_stick: {
     category: 'roasting_stick',
     handleRadius: 0.0115,
     massKg: 0.55,
     twoHanded: true,
     rightHand: {
-      position: [0.175, -0.225, -0.425],
+      position: [0.175, -0.162, -0.425],
       rotation: [0.06, 0.26, 0.48],
       wristBend: [0.06, 0.04, 0.08],
     },
     leftHand: {
-      position: [-0.055, -0.255, -0.485],
+      position: [-0.055, -0.182, -0.475],
       rotation: [0.14, -0.44, -0.32],
       wristBend: [0.08, -0.04, -0.08],
     },
@@ -286,37 +286,37 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
       cascade: 0.05,
     }),
     leftFingers: buildHandleWrapPose(0.0115, {
-      tightness: 0.72,
-      thumbOpposition: 0.76,
-      thumbPress: 0.65,
+      tightness: 0.76,
+      thumbOpposition: 0.78,
+      thumbPress: 0.68,
       cascade: 0.05,
     }),
     toolSocketOffset: [0.002, -0.016, -0.042],
     toolSocketRotation: [0.02, 0.02, 0.0],
-    leftSupportPointOnTool: [0, 0, -0.22],
-    leftSupportWeight: 0.55,
+    leftSupportPointOnTool: [0, 0, -0.18],
+    leftSupportWeight: 0.72,
   },
 
-  // FIRE STARTER: Coordinated two-hand flint (left) & steel striker (right) grip!
+  // FIRE STARTER: Coordinated two-hand flint (left) & steel striker (right) grip clearly framed above hotbar!
   fire_starter: {
     category: 'fire_starter',
     handleRadius: 0.024,
     massKg: 0.45,
     twoHanded: true,
     rightHand: {
-      position: [0.145, -0.225, -0.4],
-      rotation: [0.18, 0.54, 0.44],
+      position: [0.135, -0.155, -0.415],
+      rotation: [0.22, 0.58, 0.28],
       wristBend: [0.08, -0.1, 0.08],
     },
     leftHand: {
-      position: [-0.145, -0.225, -0.4],
-      rotation: [0.18, -0.54, -0.44],
+      position: [-0.135, -0.155, -0.415],
+      rotation: [0.22, -0.58, -0.28],
       wristBend: [0.08, 0.1, -0.08],
     },
     rightFingers: buildHandleWrapPose(0.018, {
-      tightness: 0.94,
-      thumbOpposition: 0.86,
-      thumbPress: 0.92,
+      tightness: 0.96,
+      thumbOpposition: 0.88,
+      thumbPress: 0.94,
     }),
     leftFingers: SPHERICAL_FINGERS,
     toolSocketOffset: [0, -0.018, -0.044],
@@ -330,12 +330,12 @@ export const TOOL_GRIP_PROFILES: Record<GripCategory, ToolGripProfile> = {
     massKg: 0.9,
     twoHanded: false,
     rightHand: {
-      position: [0.195, -0.225, -0.41],
+      position: [0.185, -0.172, -0.415],
       rotation: [0.22, 0.34, 0.08],
       wristBend: [0.14, 0.04, -0.18],
     },
     leftHand: {
-      position: [-0.225, -0.26, -0.4],
+      position: [-0.225, -0.235, -0.405],
       rotation: [0.16, -0.3, -0.42],
       wristBend: [0.05, -0.04, 0],
     },

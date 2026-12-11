@@ -138,6 +138,37 @@ export function ItemSvgIcon({ id, className = 'w-6 h-6' }: { id: ItemId; classNa
           <path d="M12 6V15C12 17.5 15.5 17.5 15.5 14.8" stroke="#e7e2d3" strokeWidth="1.8" strokeLinecap="round" />
         </svg>
       );
+    case 'old_compass':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <circle cx="12" cy="12.5" r="7.2" fill="#b88e44" stroke="#2c1d0b" strokeWidth="1.6" />
+          <circle cx="12" cy="12.5" r="5.1" fill="#e8dcc0" stroke="#5e431a" strokeWidth="1" />
+          <path d="M12 8.2L13.8 12.5L12 16.8L10.2 12.5Z" fill="#c23b2b" stroke="#29120e" strokeWidth="0.9" />
+          <circle cx="12" cy="4.2" r="1.3" stroke="#b88e44" strokeWidth="1.3" />
+        </svg>
+      );
+    case 'ship_journal':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <rect x="5" y="4.5" width="13.5" height="15.5" rx="1.8" fill="#6b3e24" stroke="#231208" strokeWidth="1.5" />
+          <path d="M8.5 4.8V19.6" stroke="#3c2110" strokeWidth="1.4" />
+          <path d="M11 9H16M11 12H15.5M11 15H14.5" stroke="#e3cba0" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
+    case 'old_map':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+          <path
+            d="M4.5 6.5L9.5 5L14.5 6.8L19.5 5.2V17.5L14.5 19.2L9.5 17.4L4.5 19V6.5Z"
+            fill="#dfc899"
+            stroke="#3a2814"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <path d="M9.5 5V17.4M14.5 6.8V19.2" stroke="#8a6c40" strokeWidth="1.1" />
+          <path d="M11.5 10.5L13.5 12.5M13.5 10.5L11.5 12.5" stroke="#a63628" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
     default: {
       // Fish icon (raw vs cooked color tone!)
       const isCooked = id.startsWith('cooked_');

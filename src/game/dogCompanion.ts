@@ -10,6 +10,15 @@ import {
 import { groundHeightAt, HOUSE_CENTER, HOUSE_FLOOR_Y, isInsideHouseFootprint } from './terrainMath';
 import type { TextureBundle } from './textures';
 import type { DogBehaviorState, DogStateData } from './types';
+import {
+  computeClampedDogHeadTracking,
+  createDogDetectionMemory,
+  evaluateDogWildlifeDetection,
+  wrapAngleRad,
+  type DogPriorityMode,
+  type DogVocalType,
+  type WildlifeEntity,
+} from './wildlifeDetection';
 
 export interface ThrownStickState {
   active: boolean;
@@ -23,7 +32,8 @@ export interface DogCompanionRig {
   state: DogStateData;
   thrownStickMesh: THREE.Mesh;
   isLoaded: () => boolean;
-  callDog: (playerPos: THREE.Vector3) => void;
+  getPriorityMode: () => DogPriorityMode;
+  callDog: (playerPos: THREE.Vector3) => boolean;
   petDog: (playerPos?: THREE.Vector3) => void;
   feedDog: (playerPos?: THREE.Vector3) => void;
   notifySound: (soundPos: THREE.Vector3) => void;
@@ -41,7 +51,9 @@ export interface DogCompanionRig {
     obstacles?: readonly ObstacleCircle[];
     wallColliders?: readonly ObstacleBox[];
     doorOpen?: boolean;
+    wildlifeEntities?: readonly WildlifeEntity[];
     onBark: (dist: number) => void;
+    onVocal?: (type: DogVocalType, worldPos: THREE.Vector3, dist: number) => void;
     onFootstep: (dist: number) => void;
     onFetchReturned: () => void;
   }) => void;
@@ -440,6 +452,14 @@ export function createDogCompanion(
   let boneEarL: THREE.Bone | null = null;
   let boneEarR: THREE.Bone | null = null;
   const tailBones: THREE.Bone[] = [];
+  // Pre-overlay quaternion snapshot per bone so procedural overlays NEVER feed back into AnimationMixer or accumulate 360°!
+  const overlayBones: THREE.Bone[] = [];
+  const preOverlayQuats = new Map<THREE.Bone, THREE.Quaternion>();
+  const registerOverlayBone = (b: THREE.Bone | null) => {
+    if (!b || preOverlayQuats.has(b)) return;
+    overlayBones.push(b);
+    preOverlayQuats.set(b, b.quaternion.clone());
+  };
 
   // Smoothly switch AnimationMixer actions with crossfading
   const transitionToClip = (clipName: DogClipName, fadeSec = 0.28, loopOnce = false) => {
@@ -509,6 +529,16 @@ export function createDogCompanion(
         }
       });
 
+      // Register every procedurally overlaid bone with its clean bind rest quaternion
+      registerOverlayBone(boneNeck1);
+      registerOverlayBone(boneNeck2);
+      registerOverlayBone(boneHead);
+      registerOverlayBone(boneEarL);
+      registerOverlayBone(boneEarR);
+      for (const tb of tailBones) {
+        registerOverlayBone(tb);
+      }
+
       // Attach carried stick directly to the real Jaw bone!
       if (boneJaw) {
         boneJaw.add(mouthStick);
@@ -522,9 +552,10 @@ export function createDogCompanion(
       modelRoot = root;
 
       // Setup AnimationMixer with all 6 embedded GLB clips + 5 authored skeletal clips
+      // NOTE: Do NOT call clip.optimize() because stripping constant bone tracks can leave bones
+      // unwritten during blends; our pre-overlay quaternion restore guarantees zero accumulation too.
       mixer = new THREE.AnimationMixer(root);
       for (const clip of gltf.animations) {
-        clip.optimize();
         const name = clip.name as DogClipName;
         if (['Idle', 'Walk', 'Trot', 'Run', 'Sit', 'Bark'].includes(name)) {
           actions[name] = mixer.clipAction(clip);
@@ -534,7 +565,6 @@ export function createDogCompanion(
       const extraClips = buildAdditionalSkeletalClips();
       (Object.keys(extraClips) as (keyof typeof extraClips)[]).forEach((key) => {
         const clip = extraClips[key];
-        clip.optimize();
         actions[key] = mixer!.clipAction(clip);
       });
 
@@ -579,9 +609,15 @@ export function createDogCompanion(
   let isFollowingActive = false;
   let playerIdleTimer = 0;
 
-  // Attentive reaction to nearby sounds or player actions
+  // Attentive reaction to nearby sounds, player calls, and wildlife detection
   let soundAttentionTimer = 0;
   const soundAttentionPos = new THREE.Vector3();
+  let callBarkCooldown = 0;
+  let calledArrivalPending = false;
+  let pantCooldown = 6.5;
+  const detectionMemory = createDogDetectionMemory();
+  let activePriorityMode: DogPriorityMode = 'normal';
+  const _dogHeadWorldPos = new THREE.Vector3();
 
   // Damped skeletal look-at angles & ground slope pitch
   let lookYaw = 0;
@@ -593,16 +629,26 @@ export function createDogCompanion(
     barkAnimTimer = Math.max(barkAnimTimer, duration);
   };
 
-  const callDog = (playerPos: THREE.Vector3) => {
-    calledTimer = 7.0;
+  /**
+   * Calls Bodie toward the player. Returns true if an acknowledgement bark should play
+   * (enforcing a cooldown so holding/spamming Call never barks every frame!).
+   */
+  const callDog = (playerPos: THREE.Vector3): boolean => {
+    calledTimer = 7.5;
+    calledArrivalPending = true;
     state.behavior = 'GREET_PET';
-    state.stateTimer = 6.0;
+    state.stateTimer = 6.5;
     state.happiness = Math.min(100, state.happiness + 8);
-    happyWagBoost = 4.5;
-    soundAttentionTimer = 4.0;
+    happyWagBoost = 5.0;
+    soundAttentionTimer = 4.2;
     soundAttentionPos.copy(playerPos);
-    triggerBarkAnim(1.1);
     roamTarget.set(playerPos.x + 1.5, playerPos.y, playerPos.z + 1.5);
+    if (callBarkCooldown <= 0) {
+      callBarkCooldown = 1.6;
+      triggerBarkAnim(0.95);
+      return true;
+    }
+    return false;
   };
 
   const petDog = (playerPos?: THREE.Vector3) => {
@@ -614,7 +660,6 @@ export function createDogCompanion(
     if (playerPos) {
       soundAttentionPos.copy(playerPos);
       soundAttentionTimer = 3.5;
-      // Gently step into comfortable arm's-reach petting distance & face player
       const dx = playerPos.x - state.x;
       const dz = playerPos.z - state.z;
       const d = Math.hypot(dx, dz);
@@ -623,7 +668,7 @@ export function createDogCompanion(
         state.x += (dx / d) * pull;
         state.z += (dz / d) * pull;
       }
-      state.yaw = Math.atan2(dx, dz);
+      state.yaw = wrapAngleRad(Math.atan2(dx, dz));
     }
   };
 
@@ -637,7 +682,7 @@ export function createDogCompanion(
     if (playerPos) {
       const dx = playerPos.x - state.x;
       const dz = playerPos.z - state.z;
-      state.yaw = Math.atan2(dx, dz);
+      state.yaw = wrapAngleRad(Math.atan2(dx, dz));
     }
   };
 
@@ -647,7 +692,6 @@ export function createDogCompanion(
       soundAttentionPos.copy(soundPos);
       soundAttentionTimer = 2.6;
       if (state.behavior === 'SLEEP_HOUSE' && d < 5.5) {
-        // Gently stir when a loud sound happens right next to sleeping dog
         happyWagBoost = Math.max(happyWagBoost, 0.8);
       }
     }
@@ -681,10 +725,20 @@ export function createDogCompanion(
     obstacles = [],
     wallColliders = [],
     doorOpen = false,
+    wildlifeEntities = [],
     onBark,
+    onVocal,
     onFootstep,
     onFetchReturned,
   }) => {
+    const emitVocal = (type: DogVocalType, dist: number) => {
+      _dogHeadWorldPos.set(state.x, state.y + 0.72, state.z);
+      if (onVocal) {
+        onVocal(type, _dogHeadWorldPos, dist);
+      } else if (type !== 'sniff' && type !== 'pant') {
+        onBark(dist);
+      }
+    };
     // 1. Update thrown stick ballistic arc
     if (thrownStick.active && !thrownStick.landed) {
       thrownStick.vel.y -= 14.0 * dt;
@@ -705,6 +759,7 @@ export function createDogCompanion(
     state.hunger = Math.min(100, state.hunger + dt * 0.24);
     happyWagBoost = Math.max(0, happyWagBoost - dt);
     calledTimer = Math.max(0, calledTimer - dt);
+    callBarkCooldown = Math.max(0, callBarkCooldown - dt);
     petReactionTimer = Math.max(0, petReactionTimer - dt);
     barkAnimTimer = Math.max(0, barkAnimTimer - dt);
     eatAnimTimer = Math.max(0, eatAnimTimer - dt);
@@ -723,20 +778,66 @@ export function createDogCompanion(
       state.stateTimer = 3.0;
     }
 
-    // 3. Companion AI Behavior Selection
+    // 2B. Reusable Wildlife Detection & Strict Priority Arbitration
     const playerDist = Math.hypot(playerPos.x - state.x, playerPos.z - state.z);
-    // If player walks away while dog is sniffing/lying/greeting, naturally get up and follow
+    const hasPlayerCommand =
+      calledTimer > 0 ||
+      petReactionTimer > 0 ||
+      eatAnimTimer > 0 ||
+      state.behavior === 'FETCH' ||
+      thrownStick.active ||
+      state.hasBallInMouth;
+
+    const wildlifeEval = evaluateDogWildlifeDetection({
+      dogX: state.x,
+      dogZ: state.z,
+      dogYaw: state.yaw,
+      playerX: playerPos.x,
+      playerZ: playerPos.z,
+      hasActivePlayerCommand: hasPlayerCommand,
+      isSleeping: state.behavior === 'SLEEP_HOUSE',
+      entities: wildlifeEntities,
+      memory: detectionMemory,
+      dt,
+    });
+    activePriorityMode = wildlifeEval.priorityMode;
+
+    if (wildlifeEval.shouldWake && state.behavior === 'SLEEP_HOUSE') {
+      state.behavior = 'FOLLOW';
+      state.stateTimer = 4.0;
+    }
+    if (wildlifeEval.triggeredVocal && !state.hasBallInMouth) {
+      emitVocal(wildlifeEval.triggeredVocal, playerDist);
+      if (
+        wildlifeEval.triggeredVocal === 'warning_crocodile' ||
+        wildlifeEval.triggeredVocal === 'curious_crab' ||
+        wildlifeEval.triggeredVocal === 'excited_dolphin'
+      ) {
+        triggerBarkAnim(wildlifeEval.triggeredVocal === 'warning_crocodile' ? 1.25 : 0.85);
+      }
+      if (wildlifeEval.triggeredVocal === 'excited_dolphin') {
+        happyWagBoost = Math.max(happyWagBoost, 2.8);
+      }
+    }
+
+    // 3. Companion AI Behavior Selection
     if (
       playerDist > 7.5 &&
       (state.behavior === 'SNIFF' || state.behavior === 'LIE_DOWN' || state.behavior === 'GREET_PET') &&
       calledTimer <= 0 &&
-      eatAnimTimer <= 0
+      eatAnimTimer <= 0 &&
+      activePriorityMode === 'normal'
     ) {
       state.behavior = 'FOLLOW';
       state.stateTimer = 4.0;
     }
 
-    if (state.stateTimer <= 0 && state.behavior !== 'FETCH' && state.behavior !== 'EAT_FOOD') {
+    if (
+      state.stateTimer <= 0 &&
+      state.behavior !== 'FETCH' &&
+      state.behavior !== 'EAT_FOOD' &&
+      activePriorityMode === 'normal'
+    ) {
       const next: DogBehaviorState = chooseNextDogBehavior({
         dog: state,
         playerPos: { x: playerPos.x, z: playerPos.z },
@@ -759,7 +860,6 @@ export function createDogCompanion(
               : 4.5 + Math.random() * 3.5;
 
       if (next === 'PLAY_ROAM' || next === 'SNIFF') {
-        // Pick a valid nearby land spot around the player
         for (let tries = 0; tries < 6; tries++) {
           const ang = Math.random() * Math.PI * 2;
           const r = next === 'SNIFF' ? 2.4 + Math.random() * 3.6 : 4.2 + Math.random() * 5.8;
@@ -773,13 +873,79 @@ export function createDogCompanion(
       }
     }
 
-    // 4. Target & Speed Selection (with comfortable following hysteresis so dog stops cleanly when player stops)
+    // 4. Target & Speed Selection (Wildlife Priorities + Comfortable Following Hysteresis)
     let targetX = playerPos.x;
     let targetZ = playerPos.z;
     let stopRadius = 2.6;
     let moveSpeed = 3.2;
+    let faceWildlifePos: { x: number; z: number } | null = null;
 
-    if (state.behavior === 'FETCH') {
+    if (activePriorityMode === 'danger_crocodile' && wildlifeEval.targetEntity) {
+      // DANGER: Stop approaching crocodile, back away toward player / inland safety, face threat tensely!
+      const croc = wildlifeEval.targetEntity;
+      faceWildlifePos = { x: croc.x, z: croc.z };
+      const awayX = state.x - croc.x;
+      const awayZ = state.z - croc.z;
+      const dCroc = Math.hypot(awayX, awayZ) || 1;
+      if (dCroc < 8.5) {
+        // Retreat cleanly away from crocodile toward player's safe side
+        const safeX = state.x + (awayX / dCroc) * 4.5;
+        const safeZ = state.z + (awayZ / dCroc) * 4.5;
+        targetX = THREE.MathUtils.lerp(safeX, playerPos.x, 0.45);
+        targetZ = THREE.MathUtils.lerp(safeZ, playerPos.z, 0.45);
+        stopRadius = 0.8;
+        moveSpeed = 3.9;
+      } else {
+        targetX = state.x;
+        targetZ = state.z;
+        stopRadius = 0.4;
+        moveSpeed = 0;
+      }
+    } else if (activePriorityMode === 'curious_crab' && wildlifeEval.targetEntity) {
+      // CURIOUS CRAB: Cautious slow approach keeping safe 2.1m distance; step back slightly if crab scuttles close!
+      const crab = wildlifeEval.targetEntity;
+      faceWildlifePos = { x: crab.x, z: crab.z };
+      const dCrab = wildlifeEval.targetDistance;
+      if (dCrab < 1.35) {
+        const backX = state.x - crab.x;
+        const backZ = state.z - crab.z;
+        const bl = Math.hypot(backX, backZ) || 1;
+        targetX = state.x + (backX / bl) * 1.4;
+        targetZ = state.z + (backZ / bl) * 1.4;
+        stopRadius = 0.35;
+        moveSpeed = 1.9;
+      } else if (dCrab > 2.45) {
+        targetX = crab.x;
+        targetZ = crab.z;
+        stopRadius = 2.15;
+        moveSpeed = 1.55;
+      } else {
+        targetX = state.x;
+        targetZ = state.z;
+        stopRadius = 0.4;
+        moveSpeed = 0;
+      }
+    } else if (activePriorityMode === 'excited_dolphin' && wildlifeEval.targetEntity) {
+      // EXCITED DOLPHIN: Trot safely toward dry shoreline to watch leaping dolphins without entering deep water!
+      const dol = wildlifeEval.targetEntity;
+      faceWildlifePos = { x: dol.x, z: dol.z };
+      const shoreDirX = dol.x - state.x;
+      const shoreDirZ = dol.z - state.z;
+      const dl = Math.hypot(shoreDirX, shoreDirZ) || 1;
+      const candShoreX = state.x + (shoreDirX / dl) * 2.2;
+      const candShoreZ = state.z + (shoreDirZ / dl) * 2.2;
+      if (groundHeightAt(candShoreX, candShoreZ) > 0.42 && wildlifeEval.targetDistance > 16) {
+        targetX = candShoreX;
+        targetZ = candShoreZ;
+        stopRadius = 0.6;
+        moveSpeed = 2.8;
+      } else {
+        targetX = state.x;
+        targetZ = state.z;
+        stopRadius = 0.4;
+        moveSpeed = 0;
+      }
+    } else if (state.behavior === 'FETCH') {
       if (!state.hasBallInMouth && thrownStick.active) {
         targetX = thrownStick.pos.x;
         targetZ = thrownStick.pos.z;
@@ -920,21 +1086,29 @@ export function createDogCompanion(
 
       if (actualSpeed > 0.12) {
         const desiredYaw = Math.atan2(dirX, dirZ);
-        let diff = desiredYaw - state.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        state.yaw += diff * Math.min(1, dt * 8.0);
+        const diff = wrapAngleRad(desiredYaw - state.yaw);
+        state.yaw = wrapAngleRad(state.yaw + diff * Math.min(1, dt * 8.0));
       }
     } else {
       // Arrival / Stationary behavior actions
-      if (state.behavior === 'FETCH') {
+      if (calledArrivalPending && playerDist < 2.55) {
+        calledArrivalPending = false;
+        happyWagBoost = Math.max(happyWagBoost, 3.2);
+        emitVocal('happy', playerDist);
+      }
+
+      if (faceWildlifePos) {
+        const desiredYaw = Math.atan2(faceWildlifePos.x - state.x, faceWildlifePos.z - state.z);
+        const diff = wrapAngleRad(desiredYaw - state.yaw);
+        state.yaw = wrapAngleRad(state.yaw + diff * Math.min(1, dt * 6.5));
+      } else if (state.behavior === 'FETCH') {
         if (!state.hasBallInMouth && thrownStick.active) {
           state.hasBallInMouth = true;
           thrownStick.active = false;
           thrownStickMesh.visible = false;
           mouthStick.visible = true;
           triggerBarkAnim(0.7);
-          onBark(Math.hypot(state.x - playerPos.x, state.z - playerPos.z));
+          emitVocal('happy', playerDist);
         } else if (state.hasBallInMouth) {
           state.hasBallInMouth = false;
           mouthStick.visible = false;
@@ -943,6 +1117,7 @@ export function createDogCompanion(
           state.behavior = 'GREET_PET';
           state.stateTimer = 3.5;
           triggerBarkAnim(0.95);
+          emitVocal('happy', playerDist);
           onFetchReturned();
         }
       } else if (state.behavior === 'DRINK_WATER') {
@@ -953,16 +1128,12 @@ export function createDogCompanion(
         }
       } else if (state.behavior === 'SIT_CAMPFIRE' && litCampfirePos) {
         const desiredYaw = Math.atan2(litCampfirePos.x - state.x, litCampfirePos.z - state.z);
-        let diff = desiredYaw - state.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        state.yaw += diff * Math.min(1, dt * 3.8);
+        const diff = wrapAngleRad(desiredYaw - state.yaw);
+        state.yaw = wrapAngleRad(state.yaw + diff * Math.min(1, dt * 3.8));
       } else if (state.behavior !== 'SLEEP_HOUSE' && state.behavior !== 'SNIFF') {
         const desiredYaw = Math.atan2(playerPos.x - state.x, playerPos.z - state.z);
-        let diff = desiredYaw - state.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        state.yaw += diff * Math.min(1, dt * 4.2);
+        const diff = wrapAngleRad(desiredYaw - state.yaw);
+        state.yaw = wrapAngleRad(state.yaw + diff * Math.min(1, dt * 4.2));
       }
     }
 
@@ -1022,8 +1193,16 @@ export function createDogCompanion(
       }
     }
 
-    // 8. AnimationMixer State Machine (All 12 Animations with Smooth Crossfade & Zero Foot Sliding!)
+    // 8. AnimationMixer State Machine (All 12 Animations + Zero Head-Spin Accumulation!)
     if (loaded && mixer) {
+      // CRITICAL FIX: Restore clean pre-overlay bone quaternions BEFORE mixer.update(dt)
+      // so procedural head/neck/tail/ear overlays can NEVER accumulate across frames or spin 360°!
+      for (let i = 0; i < overlayBones.length; i++) {
+        const b = overlayBones[i];
+        const saved = preOverlayQuats.get(b);
+        if (saved) b.quaternion.copy(saved);
+      }
+
       let desiredClip: DogClipName = 'Idle';
       let desiredTimeScale = 1.0;
 
@@ -1050,13 +1229,16 @@ export function createDogCompanion(
       } else if (isLyingDown) {
         desiredClip = 'LieDown';
         desiredTimeScale = 0.9;
-      } else if (isSniffing) {
+      } else if (
+        isSniffing ||
+        (activePriorityMode === 'curious_crab' && barkAnimTimer <= 0 && wildlifeEval.targetDistance < 2.6)
+      ) {
         desiredClip = 'Sniff';
-        desiredTimeScale = 1.0;
+        desiredTimeScale = 0.95;
       } else if (barkAnimTimer > 0 && !state.hasBallInMouth) {
         desiredClip = 'Bark';
-        desiredTimeScale = 1.1;
-      } else if (isSitting) {
+        desiredTimeScale = activePriorityMode === 'danger_crocodile' ? 1.25 : 1.1;
+      } else if (isSitting && activePriorityMode === 'normal') {
         desiredClip = 'Sit';
         desiredTimeScale = 1.0;
       } else {
@@ -1065,7 +1247,7 @@ export function createDogCompanion(
       }
 
       if (activeClip !== desiredClip) {
-        const fade = desiredClip === 'Bark' ? 0.16 : isMoving ? 0.22 : 0.34;
+        const fade = desiredClip === 'Bark' ? 0.14 : isMoving ? 0.22 : 0.34;
         transitionToClip(desiredClip, fade, false);
       }
 
@@ -1077,27 +1259,43 @@ export function createDogCompanion(
       // Advance the real GLB skeletal AnimationMixer
       mixer.update(dt);
 
-      // 9. Anatomical Post-Mixer Skeletal Overlays:
-      //    (a) 5-Segment Realistic Tail Wagging (Tail1..Tail5 cascading wave)
-      //    (b) Looking at the Player / Recent Sound (Neck1, Neck2, Head)
-      //    (c) Happy Petting Head Lean & Ear Relaxation
+      // Snapshot clean animated quaternions immediately AFTER mixer.update(dt)
+      for (let i = 0; i < overlayBones.length; i++) {
+        const b = overlayBones[i];
+        preOverlayQuats.get(b)?.copy(b.quaternion);
+      }
+
+      // 9. Anatomical Post-Mixer Skeletal Overlays (purely additive over snapshot, never accumulating!):
+      const isDangerAlert = activePriorityMode === 'danger_crocodile';
+      const isCuriousCrab = activePriorityMode === 'curious_crab';
+      const isExcitedDolphin = activePriorityMode === 'excited_dolphin';
+
+      // (a) 5-Segment Realistic Tail Wagging (tense/still during crocodile warning; exuberant for dolphins/pets)
       if (tailBones.length > 0) {
         const wagFreq = isSleeping
           ? 0.4
-          : happyWagBoost > 0 || petReactionTimer > 0
-            ? 12.5
-            : isSitting || isEating
-              ? 8.0
-              : 5.5 + (state.happiness / 100) * 3.0;
+          : isDangerAlert
+            ? 2.2
+            : happyWagBoost > 0 || petReactionTimer > 0 || isExcitedDolphin
+              ? 13.0
+              : isCuriousCrab
+                ? 7.2
+                : isSitting || isEating
+                  ? 8.0
+                  : 5.5 + (state.happiness / 100) * 3.0;
         const wagAmp = isSleeping
           ? 0.015
-          : happyWagBoost > 0 || petReactionTimer > 0
-            ? 0.34
-            : isSitting || isLyingDown
-              ? 0.16
-              : isMoving
-                ? 0.12
-                : 0.18;
+          : isDangerAlert
+            ? 0.035
+            : happyWagBoost > 0 || petReactionTimer > 0 || isExcitedDolphin
+              ? 0.34
+              : isCuriousCrab
+                ? 0.14
+                : isSitting || isLyingDown
+                  ? 0.16
+                  : isMoving
+                    ? 0.12
+                    : 0.18;
 
         for (let i = 0; i < tailBones.length; i++) {
           const tb = tailBones[i];
@@ -1105,89 +1303,127 @@ export function createDogCompanion(
           const phase = time * wagFreq - i * 0.48;
           const segWeight = 0.65 + i * 0.16;
           const wagY = Math.sin(phase) * wagAmp * segWeight;
-          const happyLiftX =
-            !isSleeping && (happyWagBoost > 0 || petReactionTimer > 0) && i === 0 ? -0.18 : 0;
-          _eTmp.set(happyLiftX, wagY, 0, 'XYZ');
+          const postureLiftX =
+            i === 0
+              ? isDangerAlert
+                ? 0.24
+                : !isSleeping && (happyWagBoost > 0 || petReactionTimer > 0 || isExcitedDolphin)
+                  ? -0.2
+                  : 0
+              : 0;
+          _eTmp.set(postureLiftX, wagY, 0, 'XYZ');
           _qDelta.setFromEuler(_eTmp);
           tb.quaternion.multiply(_qDelta);
         }
       }
 
-      // Natural head & neck Look-At toward player's face (or recent sound source)
-      const allowLookAt = !isSleeping && !isDrinking && !isEating && !isSniffing;
-      let targetLookYaw = 0;
-      let targetLookPitch = 0;
+      // (b) Anatomically Clamped, Shortest-Arc Head & Neck Look-At (Zero 360° Spinning!)
+      const allowLookAt = !isSleeping && !isDrinking && !isEating && !(isSniffing && !isCuriousCrab);
+      let lookTarget: { x: number; y: number; z: number } | null = null;
+      let lookMaxRange = 14.0;
 
       if (allowLookAt) {
-        const lookSource =
-          soundAttentionTimer > 0 && petReactionTimer <= 0
-            ? soundAttentionPos
-            : playerCameraPos ?? _vLook.set(playerPos.x, playerPos.y + 1.55, playerPos.z);
-
-        const toX = lookSource.x - state.x;
-        const toZ = lookSource.z - state.z;
-        const hDist = Math.hypot(toX, toZ);
-        if (hDist > 0.35 && hDist < 12.5) {
-          const worldTargetYaw = Math.atan2(toX, toZ);
-          let relYaw = worldTargetYaw - state.yaw;
-          while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-          while (relYaw < -Math.PI) relYaw += Math.PI * 2;
-
-          // Only turn head smoothly if target is within natural canine field of view (~±95°)
-          if (Math.abs(relYaw) < 1.65) {
-            targetLookYaw = THREE.MathUtils.clamp(relYaw, -0.78, 0.78);
-            const dogHeadY = state.y + (isSitting ? 0.62 : isLyingDown ? 0.36 : 0.72);
-            const dy = lookSource.y - dogHeadY;
-            // Negative X pitches head upward in golden-retriever.glb skeleton
-            targetLookPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.max(0.7, hDist)), -0.42, 0.24);
-          }
+        if (wildlifeEval.targetEntity && activePriorityMode !== 'normal') {
+          lookTarget = {
+            x: wildlifeEval.targetEntity.x,
+            y: wildlifeEval.targetEntity.y,
+            z: wildlifeEval.targetEntity.z,
+          };
+          lookMaxRange = activePriorityMode === 'excited_dolphin' ? 46 : 22;
+        } else if (soundAttentionTimer > 0 && petReactionTimer <= 0) {
+          lookTarget = { x: soundAttentionPos.x, y: soundAttentionPos.y, z: soundAttentionPos.z };
+          lookMaxRange = 22;
+        } else {
+          const cam = playerCameraPos ?? _vLook.set(playerPos.x, playerPos.y + 1.55, playerPos.z);
+          lookTarget = { x: cam.x, y: cam.y, z: cam.z };
+          lookMaxRange = 14.0;
         }
       }
 
-      lookYaw = THREE.MathUtils.damp(lookYaw, targetLookYaw, 6.5, dt);
-      lookPitch = THREE.MathUtils.damp(lookPitch, targetLookPitch, 6.5, dt);
+      const headTrack = computeClampedDogHeadTracking({
+        dogX: state.x,
+        dogY: state.y,
+        dogZ: state.z,
+        dogYaw: state.yaw,
+        target: lookTarget,
+        allowLookAt,
+        posture: isSleeping ? 'sleeping' : isLyingDown ? 'lying' : isSitting ? 'sitting' : 'standing',
+        currentLookYaw: lookYaw,
+        currentLookPitch: lookPitch,
+        dt,
+        maxRange: lookMaxRange,
+      });
 
-      // Distribute head look-at anatomically across Neck1 (30%), Neck2 (30%), Head (40%)
+      lookYaw = headTrack.lookYaw;
+      lookPitch = headTrack.lookPitch;
+
+      // Apply clean local-space offsets on top of the post-mixer snapshot
       if (boneNeck1) {
-        _eTmp.set(lookPitch * 0.3, lookYaw * 0.3, 0, 'XYZ');
+        _eTmp.set(headTrack.neck1Pitch, headTrack.neck1Yaw, 0, 'XYZ');
         _qDelta.setFromEuler(_eTmp);
         boneNeck1.quaternion.multiply(_qDelta);
       }
       if (boneNeck2) {
-        _eTmp.set(lookPitch * 0.3, lookYaw * 0.3, 0, 'XYZ');
+        _eTmp.set(headTrack.neck2Pitch, headTrack.neck2Yaw, 0, 'XYZ');
         _qDelta.setFromEuler(_eTmp);
         boneNeck2.quaternion.multiply(_qDelta);
       }
       if (boneHead) {
-        // Gentle affectionate head tilt & lean into hand while being petted!
+        // Expressive head tilt when curiously watching a beach crab or enjoying pets
+        const curiousTiltZ = isCuriousCrab ? 0.24 * Math.sin(time * 1.4 + 0.6) : 0;
         const petTiltZ = petReactionTimer > 0 ? Math.sin(time * 4.5) * 0.14 : 0;
         const petNodX = petReactionTimer > 0 ? -0.14 + Math.sin(time * 5.2) * 0.05 : 0;
-        _eTmp.set(lookPitch * 0.4 + petNodX, lookYaw * 0.4, petTiltZ, 'XYZ');
+        _eTmp.set(headTrack.headPitch + petNodX, headTrack.headYaw, petTiltZ + curiousTiltZ, 'XYZ');
         _qDelta.setFromEuler(_eTmp);
         boneHead.quaternion.multiply(_qDelta);
       }
-      if (petReactionTimer > 0 && boneEarL && boneEarR) {
-        // Soft relaxed ears when enjoying pets
-        _eTmp.set(-0.12, 0, 0.18, 'XYZ');
-        _qTmp.setFromEuler(_eTmp);
-        boneEarL.quaternion.multiply(_qTmp);
-        _eTmp.set(-0.12, 0, -0.18, 'XYZ');
-        _qTmp.setFromEuler(_eTmp);
-        boneEarR.quaternion.multiply(_qTmp);
+      if (boneEarL && boneEarR) {
+        if (isDangerAlert || isExcitedDolphin || isCuriousCrab || calledTimer > 0) {
+          // Perked, forward-listening alert ears
+          const perkPitch = isDangerAlert ? 0.22 : 0.16;
+          _eTmp.set(perkPitch, 0, -0.16, 'XYZ');
+          _qTmp.setFromEuler(_eTmp);
+          boneEarL.quaternion.multiply(_qTmp);
+          _eTmp.set(perkPitch, 0, 0.16, 'XYZ');
+          _qTmp.setFromEuler(_eTmp);
+          boneEarR.quaternion.multiply(_qTmp);
+        } else if (petReactionTimer > 0) {
+          // Soft relaxed ears when enjoying pets
+          _eTmp.set(-0.12, 0, 0.18, 'XYZ');
+          _qTmp.setFromEuler(_eTmp);
+          boneEarL.quaternion.multiply(_qTmp);
+          _eTmp.set(-0.12, 0, -0.18, 'XYZ');
+          _qTmp.setFromEuler(_eTmp);
+          boneEarR.quaternion.multiply(_qTmp);
+        }
       }
     }
 
-    // 10. Friendly Occasional Ambient Barks (coordinated with skeletal Bark animation!)
+    // 10. Friendly Occasional Ambient Barks & Soft Tropical Panting (when calm & near player)
     barkCooldown -= dt;
-    if (barkCooldown <= 0 && !isSleeping && !isDrinking && !isEating && !state.hasBallInMouth) {
-      barkCooldown = 16 + Math.random() * 20;
-      const dToPlayer = Math.hypot(state.x - playerPos.x, state.z - playerPos.z);
-      if (dToPlayer < 22) {
-        onBark(dToPlayer);
+    if (
+      barkCooldown <= 0 &&
+      activePriorityMode === 'normal' &&
+      !isSleeping &&
+      !isDrinking &&
+      !isEating &&
+      !state.hasBallInMouth
+    ) {
+      barkCooldown = 22 + Math.random() * 24;
+      if (playerDist < 20) {
+        emitVocal('happy', playerDist);
         happyWagBoost = Math.max(happyWagBoost, 1.8);
         if (!isMoving) {
-          triggerBarkAnim(1.1);
+          triggerBarkAnim(1.0);
         }
+      }
+    }
+
+    pantCooldown -= dt;
+    if (pantCooldown <= 0 && !isSleeping && !isDrinking && !isEating && activePriorityMode === 'normal') {
+      pantCooldown = smoothSpeed > 2.2 ? 3.2 + Math.random() * 2.5 : 8.5 + Math.random() * 6.0;
+      if (playerDist < 6.5) {
+        emitVocal('pant', playerDist);
       }
     }
   };
@@ -1197,6 +1433,7 @@ export function createDogCompanion(
     state,
     thrownStickMesh,
     isLoaded: () => loaded,
+    getPriorityMode: () => activePriorityMode,
     callDog,
     petDog,
     feedDog,

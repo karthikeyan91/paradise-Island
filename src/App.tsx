@@ -80,7 +80,7 @@ export default function App() {
       engineRef.current = api;
 
       const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') {
+      if (params.get('autostart') === '1' && !params.get('scene')) {
         api.startGame(false);
       }
 

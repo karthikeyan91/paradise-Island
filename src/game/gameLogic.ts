@@ -286,6 +286,36 @@ export const ITEM_CATALOG: Record<ItemId, ItemDefinition> = {
     fishLength: 0.44,
     energyRestore: 40,
   },
+  old_compass: {
+    id: 'old_compass',
+    name: 'Weathered Brass Compass',
+    category: 'gear',
+    description: 'Salt-tarnished maritime pocket compass recovered from the wrecked cargo hold.',
+    roleClue: 'Shipwreck relic',
+    stackable: false,
+    maxStack: 1,
+    accentColor: '#c9a04e',
+  },
+  ship_journal: {
+    id: 'ship_journal',
+    name: "Captain's Logbook",
+    category: 'gear',
+    description: 'Water-stained leather ship log detailing a tropical squall off the southwest shoals.',
+    roleClue: 'Shipwreck discovery',
+    stackable: false,
+    maxStack: 1,
+    accentColor: '#8f5434',
+  },
+  old_map: {
+    id: 'old_map',
+    name: 'Tattered Sea Chart',
+    category: 'gear',
+    description: 'Sun-faded nautical chart marking coastal currents and hidden coves around the island.',
+    roleClue: 'Shipwreck discovery',
+    stackable: false,
+    maxStack: 1,
+    accentColor: '#d9c08e',
+  },
 };
 
 export const FISH_VARIETIES: { id: ItemId; weight: number }[] = [

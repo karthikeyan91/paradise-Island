@@ -1,9 +1,21 @@
 import type { SurfaceType, TimePeriod } from './types';
+import type { DogVocalType } from './wildlifeDetection';
+
+export interface WorldPoint {
+  x: number;
+  y: number;
+  z: number;
+}
 
 export interface IslandAudioEngine {
   unlock: () => void;
   setMuted: (muted: boolean) => void;
   isMuted: () => boolean;
+  updateListener: (
+    pos: WorldPoint,
+    forward: WorldPoint,
+    up?: WorldPoint,
+  ) => void;
   updateAmbience: (params: {
     dt: number;
     distToOcean: number;
@@ -13,15 +25,26 @@ export interface IslandAudioEngine {
     isCookingNearFire: boolean;
     period: TimePeriod;
     paused: boolean;
+    isIndoors?: boolean;
+    doorOpen?: boolean;
+    shipwreckDist?: number;
+    shipwreckPos?: WorldPoint;
+    isInsideShipwreck?: boolean;
   }) => void;
-  playFootstep: (surface: SurfaceType) => void;
+  playFootstep: (surface: SurfaceType, isWetSand?: boolean) => void;
   playDogFootstep: (dist: number) => void;
   playDogBark: (dist: number) => void;
+  playDogVocalisation: (
+    type: DogVocalType,
+    worldPos: WorldPoint,
+    dist: number,
+    isOutdoors?: boolean,
+  ) => void;
   playChopWood: () => void;
   playStoneClink: () => void;
   playSparkFire: () => void;
   playFishingCast: () => void;
-  playWaterSplash: (heavy?: boolean) => void;
+  playWaterSplash: (heavy?: boolean, worldPos?: WorldPoint) => void;
   playReelClick: () => void;
   playCatchChime: () => void;
   playEatCrunch: () => void;
@@ -34,11 +57,14 @@ export interface IslandAudioEngine {
 export function createIslandAudioEngine(): IslandAudioEngine {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
+  let outdoorFilter: BiquadFilterNode | null = null;
   let oceanGain: GainNode | null = null;
   let windGain: GainNode | null = null;
   let rainGain: GainNode | null = null;
+  let roofRainGain: GainNode | null = null;
   let fireGain: GainNode | null = null;
   let sizzleGain: GainNode | null = null;
+  let wreckWindGain: GainNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
 
   let muted = false;
@@ -47,10 +73,16 @@ export function createIslandAudioEngine(): IslandAudioEngine {
   let birdTimer = 3.5;
   let cricketTimer = 1.2;
   let crackleTimer = 0.2;
+  let wreckCreakTimer = 2.4;
+  let wreckDripTimer = 1.8;
+  let wreckLapTimer = 1.4;
+  let playerIsIndoors = false;
 
   const initContext = () => {
     if (initialized) return;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     try {
@@ -64,16 +96,29 @@ export function createIslandAudioEngine(): IslandAudioEngine {
       const len = sr * 3;
       noiseBuffer = ctx.createBuffer(1, len, sr);
       const data = noiseBuffer.getChannelData(0);
-      let b0 = 0, b1 = 0, b2 = 0;
+      let b0 = 0,
+        b1 = 0,
+        b2 = 0;
       for (let i = 0; i < len; i++) {
         const w = Math.random() * 2 - 1;
         b0 = 0.997 * b0 + w * 0.029;
         b1 = 0.985 * b1 + w * 0.032;
-        b2 = 0.950 * b2 + w * 0.048;
+        b2 = 0.95 * b2 + w * 0.048;
         data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + w * 0.05) * 1.4));
       }
 
-      const makeLoopChannel = (filterType: BiquadFilterType, freq: number, q = 0.8) => {
+      outdoorFilter = ctx.createBiquadFilter();
+      outdoorFilter.type = 'lowpass';
+      outdoorFilter.frequency.value = 18000;
+      outdoorFilter.Q.value = 0.6;
+      outdoorFilter.connect(masterGain);
+
+      const makeLoopChannel = (
+        filterType: BiquadFilterType,
+        freq: number,
+        q = 0.8,
+        outdoorBus = true,
+      ) => {
         const src = ctx!.createBufferSource();
         src.buffer = noiseBuffer!;
         src.loop = true;
@@ -85,16 +130,20 @@ export function createIslandAudioEngine(): IslandAudioEngine {
         gain.gain.value = 0;
         src.connect(filter);
         filter.connect(gain);
-        gain.connect(masterGain!);
+        gain.connect(outdoorBus ? outdoorFilter! : masterGain!);
         src.start();
         return gain;
       };
 
-      oceanGain = makeLoopChannel('lowpass', 380, 0.7);
-      windGain = makeLoopChannel('bandpass', 520, 1.3);
-      rainGain = makeLoopChannel('highpass', 1800, 0.6);
-      fireGain = makeLoopChannel('bandpass', 950, 0.9);
-      sizzleGain = makeLoopChannel('highpass', 3600, 0.7);
+      oceanGain = makeLoopChannel('lowpass', 380, 0.7, true);
+      windGain = makeLoopChannel('bandpass', 520, 1.3, true);
+      rainGain = makeLoopChannel('highpass', 1800, 0.6, true);
+      // Warm wooden-roof rain patter heard softly inside the cabin & under the shed
+      roofRainGain = makeLoopChannel('bandpass', 720, 0.95, false);
+      fireGain = makeLoopChannel('bandpass', 950, 0.9, false);
+      sizzleGain = makeLoopChannel('highpass', 3600, 0.7, false);
+      // Hollow wind whistling gently through broken shipwreck ribs
+      wreckWindGain = makeLoopChannel('bandpass', 340, 3.6, false);
 
       initialized = true;
     } catch {
@@ -116,31 +165,88 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     }
   };
 
+  const updateListener: IslandAudioEngine['updateListener'] = (pos, forward, up = { x: 0, y: 1, z: 0 }) => {
+    if (!ctx || !initialized) return;
+    const listener = ctx.listener;
+    const now = ctx.currentTime;
+    try {
+      if (listener.positionX) {
+        listener.positionX.setValueAtTime(pos.x, now);
+        listener.positionY.setValueAtTime(pos.y, now);
+        listener.positionZ.setValueAtTime(pos.z, now);
+        listener.forwardX.setValueAtTime(forward.x, now);
+        listener.forwardY.setValueAtTime(forward.y, now);
+        listener.forwardZ.setValueAtTime(forward.z, now);
+        listener.upX.setValueAtTime(up.x, now);
+        listener.upY.setValueAtTime(up.y, now);
+        listener.upZ.setValueAtTime(up.z, now);
+      } else {
+        listener.setPosition(pos.x, pos.y, pos.z);
+        listener.setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
+      }
+    } catch {
+      // Ignore browser listener API quirks
+    }
+  };
+
+  const createSpatialSink = (
+    worldPos?: WorldPoint,
+    refDist = 2.4,
+    maxDist = 38,
+    useOutdoorFilter = false,
+  ): AudioNode | null => {
+    if (!ctx || !masterGain) return null;
+    const dest = useOutdoorFilter && outdoorFilter ? outdoorFilter : masterGain;
+    if (!worldPos) return dest;
+
+    try {
+      const panner = ctx.createPanner();
+      panner.panningModel = 'equalpower';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = refDist;
+      panner.maxDistance = maxDist;
+      panner.rolloffFactor = 1.15;
+      if (panner.positionX) {
+        panner.positionX.setValueAtTime(worldPos.x, ctx.currentTime);
+        panner.positionY.setValueAtTime(worldPos.y, ctx.currentTime);
+        panner.positionZ.setValueAtTime(worldPos.z, ctx.currentTime);
+      } else {
+        panner.setPosition(worldPos.x, worldPos.y, worldPos.z);
+      }
+      panner.connect(dest);
+      return panner;
+    } catch {
+      return dest;
+    }
+  };
+
   const playBurstNoise = (
     duration: number,
     filterType: BiquadFilterType,
     freq: number,
     volume: number,
     q = 1.0,
+    sink?: AudioNode | null,
+    delaySec = 0,
   ) => {
     if (!ctx || !masterGain || !noiseBuffer || muted) return;
-    const now = ctx.currentTime;
+    const startAt = ctx.currentTime + delaySec;
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
     src.loop = true;
     const f = ctx.createBiquadFilter();
     f.type = filterType;
-    f.frequency.value = freq;
+    f.frequency.setValueAtTime(freq, startAt);
     f.Q.value = q;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.001, volume), now + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    g.gain.setValueAtTime(0.0001, startAt);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, volume), startAt + Math.min(0.02, duration * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
     src.connect(f);
     f.connect(g);
-    g.connect(masterGain);
-    src.start(now, Math.random() * 1.8);
-    src.stop(now + duration + 0.02);
+    g.connect(sink ?? masterGain);
+    src.start(startAt, Math.random() * 1.8);
+    src.stop(startAt + duration + 0.03);
   };
 
   const playTone = (
@@ -149,21 +255,33 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     duration: number,
     volume: number,
     type: OscillatorType = 'sine',
+    sink?: AudioNode | null,
+    delaySec = 0,
+    filterFreq?: number,
   ) => {
     if (!ctx || !masterGain || muted) return;
-    const now = ctx.currentTime;
+    const startAt = ctx.currentTime + delaySec;
     const osc = ctx.createOscillator();
     osc.type = type;
-    osc.frequency.setValueAtTime(freqStart, now);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+    osc.frequency.setValueAtTime(freqStart, startAt);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), startAt + duration);
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.001, volume), now + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    osc.connect(g);
-    g.connect(masterGain);
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
+    g.gain.setValueAtTime(0.0001, startAt);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, volume), startAt + Math.min(0.016, duration * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+    if (filterFreq) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(filterFreq, startAt);
+      f.Q.value = 1.6;
+      osc.connect(f);
+      f.connect(g);
+    } else {
+      osc.connect(g);
+    }
+    g.connect(sink ?? masterGain);
+    osc.start(startAt);
+    osc.stop(startAt + duration + 0.03);
   };
 
   const updateAmbience: IslandAudioEngine['updateAmbience'] = ({
@@ -175,30 +293,49 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     isCookingNearFire,
     period,
     paused,
+    isIndoors = false,
+    doorOpen = false,
+    shipwreckDist = 999,
+    shipwreckPos,
+    isInsideShipwreck = false,
   }) => {
+    playerIsIndoors = isIndoors;
     if (!ctx || !initialized || muted) return;
     const now = ctx.currentTime;
     if (paused) {
       oceanGain?.gain.setTargetAtTime(0, now, 0.1);
       windGain?.gain.setTargetAtTime(0, now, 0.1);
       rainGain?.gain.setTargetAtTime(0, now, 0.1);
+      roofRainGain?.gain.setTargetAtTime(0, now, 0.1);
       fireGain?.gain.setTargetAtTime(0, now, 0.1);
       sizzleGain?.gain.setTargetAtTime(0, now, 0.1);
+      wreckWindGain?.gain.setTargetAtTime(0, now, 0.1);
       return;
     }
 
     ambienceTime += dt;
+    // Acoustic cabin enclosure muffling: wooden walls softly muffle ocean/wind/rain when inside
+    const indoorAtten = isIndoors ? (doorOpen ? 0.62 : 0.34) : 1.0;
+    const targetCutoff = isIndoors ? (doorOpen ? 2600 : 920) : 18000;
+    outdoorFilter?.frequency.setTargetAtTime(targetCutoff, now, 0.18);
+
     // Rolling ocean surf swell
     const waveLfo = 0.65 + Math.sin(ambienceTime * 0.72) * 0.35;
     const oceanProx = Math.max(0.18, 1 - Math.min(1, distToOcean / 52));
-    oceanGain?.gain.setTargetAtTime(0.24 * oceanProx * waveLfo, now, 0.18);
+    oceanGain?.gain.setTargetAtTime(0.24 * oceanProx * waveLfo * indoorAtten, now, 0.18);
 
     // Wind breeze through palm fronds
     const windGust = 0.8 + Math.sin(ambienceTime * 0.45 + 1.2) * 0.2;
-    windGain?.gain.setTargetAtTime(0.045 * windStrength * windGust, now, 0.25);
+    windGain?.gain.setTargetAtTime(0.048 * windStrength * windGust * indoorAtten, now, 0.25);
 
-    // Tropical rain patter
-    rainGain?.gain.setTargetAtTime(rainIntensity * 0.16, now, 0.25);
+    // Tropical rain patter + dedicated cozy roof-rain patter when sheltered inside cabin
+    const rainOutdoor = isIndoors ? (doorOpen ? 0.52 : 0.28) : 1.0;
+    rainGain?.gain.setTargetAtTime(rainIntensity * 0.16 * rainOutdoor, now, 0.25);
+    roofRainGain?.gain.setTargetAtTime(
+      isIndoors && rainIntensity > 0.05 ? rainIntensity * 0.11 : 0,
+      now,
+      0.25,
+    );
 
     // Positional campfire crackle
     const fireProx = nearestFireDist < 16 ? Math.pow(1 - nearestFireDist / 16, 1.8) : 0;
@@ -213,15 +350,50 @@ export function createIslandAudioEngine(): IslandAudioEngine {
       }
     }
 
+    // Positional Shipwreck Atmosphere (creaking timber, hollow wind, waves lapping hull, interior drips!)
+    const wreckProx = shipwreckDist < 26 ? Math.pow(1 - shipwreckDist / 26, 1.55) : 0;
+    wreckWindGain?.gain.setTargetAtTime(
+      wreckProx * (0.045 + windStrength * 0.055) * (isInsideShipwreck ? 1.45 : 0.85),
+      now,
+      0.25,
+    );
+    if (wreckProx > 0.06 && shipwreckPos) {
+      wreckCreakTimer -= dt;
+      if (wreckCreakTimer <= 0) {
+        wreckCreakTimer = 2.8 + Math.random() * 4.2;
+        const sink = createSpatialSink(shipwreckPos, 3.5, 28, false);
+        const f0 = 115 + Math.random() * 55;
+        playTone(f0, f0 * (0.72 + Math.random() * 0.45), 0.55 + Math.random() * 0.45, 0.065 * wreckProx, 'sawtooth', sink, 0, 290);
+        playBurstNoise(0.28, 'bandpass', 420 + Math.random() * 180, 0.04 * wreckProx, 4.5, sink, 0.06);
+      }
+
+      wreckLapTimer -= dt;
+      if (wreckLapTimer <= 0) {
+        wreckLapTimer = 1.6 + Math.random() * 2.4;
+        const sink = createSpatialSink(shipwreckPos, 3.0, 24, false);
+        playBurstNoise(0.45, 'bandpass', 680 + Math.random() * 260, 0.07 * wreckProx, 1.4, sink, 0);
+      }
+
+      if (isInsideShipwreck || shipwreckDist < 12) {
+        wreckDripTimer -= dt;
+        if (wreckDripTimer <= 0) {
+          wreckDripTimer = 1.4 + Math.random() * 2.8;
+          const sink = createSpatialSink(shipwreckPos, 2.0, 14, false);
+          const fDrip = 1050 + Math.random() * 620;
+          playTone(fDrip, fDrip * 1.48, 0.055, 0.045 * wreckProx, 'sine', sink, 0);
+        }
+      }
+    }
+
     // Morning & Afternoon tropical birdsong
     if ((period === 'Morning' || period === 'Afternoon') && rainIntensity < 0.4) {
       birdTimer -= dt;
       if (birdTimer <= 0) {
         birdTimer = (period === 'Morning' ? 3.0 : 6.0) + Math.random() * 5.0;
         const baseF = 1850 + Math.random() * 900;
-        playTone(baseF, baseF * 1.28, 0.11, 0.032, 'sine');
+        playTone(baseF, baseF * 1.28, 0.11, 0.032 * indoorAtten, 'sine');
         window.setTimeout(() => {
-          playTone(baseF * 1.22, baseF * 0.94, 0.14, 0.028, 'sine');
+          playTone(baseF * 1.22, baseF * 0.94, 0.14, 0.028 * indoorAtten, 'sine');
         }, 125);
       }
     }
@@ -233,22 +405,28 @@ export function createIslandAudioEngine(): IslandAudioEngine {
         cricketTimer = 1.1 + Math.random() * 2.2;
         for (let c = 0; c < 3; c++) {
           window.setTimeout(() => {
-            playTone(4200, 4050, 0.045, 0.014, 'triangle');
+            playTone(4200, 4050, 0.045, 0.014 * indoorAtten, 'triangle');
           }, c * 68);
         }
       }
     }
   };
 
-  const playFootstep = (surface: SurfaceType) => {
+  const playFootstep = (surface: SurfaceType, isWetSand = false) => {
     const pitchVar = 0.92 + Math.random() * 0.16;
     if (surface === 'wood') {
       playTone(135 * pitchVar, 68 * pitchVar, 0.08, 0.13, 'triangle');
       playBurstNoise(0.05, 'lowpass', 520 * pitchVar, 0.08);
     } else if (surface === 'beach') {
-      playBurstNoise(0.11, 'bandpass', 1450 * pitchVar, 0.09, 0.9);
+      if (isWetSand) {
+        playBurstNoise(0.12, 'bandpass', 1020 * pitchVar, 0.105, 1.15);
+        playTone(190 * pitchVar, 115 * pitchVar, 0.055, 0.035, 'sine');
+      } else {
+        playBurstNoise(0.11, 'bandpass', 1480 * pitchVar, 0.09, 0.9);
+      }
     } else if (surface === 'ocean' || surface === 'freshwater') {
-      playBurstNoise(0.16, 'bandpass', 1100 * pitchVar, 0.14, 0.7);
+      playBurstNoise(0.17, 'bandpass', 1080 * pitchVar, 0.15, 0.7);
+      playTone(280 * pitchVar, 145 * pitchVar, 0.08, 0.05, 'sine');
     } else {
       playBurstNoise(0.08, 'lowpass', 720 * pitchVar, 0.08);
     }
@@ -260,15 +438,113 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playBurstNoise(0.045, 'bandpass', 950 + Math.random() * 240, 0.045 * atten);
   };
 
+  /**
+   * Synthesizes a single organic canine bark syllable with formant-shaped glottal sweep & breath noise.
+   */
+  const scheduleBarkSyllable = (
+    sink: AudioNode | null,
+    delaySec: number,
+    fStart: number,
+    fEnd: number,
+    dur: number,
+    vol: number,
+    formantHz: number,
+  ) => {
+    // Primary vocal fold formant body
+    playTone(fStart, fEnd, dur, vol, 'sawtooth', sink, delaySec, formantHz);
+    // Warm chest sub-harmonic
+    playTone(fStart * 0.52, fEnd * 0.5, dur * 0.9, vol * 0.58, 'triangle', sink, delaySec);
+    // Airy snout burst
+    playBurstNoise(dur * 0.72, 'bandpass', formantHz * 1.15, vol * 0.55, 1.8, sink, delaySec);
+  };
+
+  const playDogVocalisation: IslandAudioEngine['playDogVocalisation'] = (
+    type,
+    worldPos,
+    dist,
+    isOutdoors = true,
+  ) => {
+    if (!ctx || !initialized || muted || dist > 42) return;
+    const pitchVar = 0.92 + Math.random() * 0.16;
+    // Apply subtle indoor muffling when dog is outside and player is inside the cabin
+    const muffle = isOutdoors && playerIsIndoors;
+    const sink = createSpatialSink(worldPos, 3.2, 42, muffle);
+    const baseGain = Math.max(0.12, 1 - dist / 42);
+
+    switch (type) {
+      case 'acknowledge': {
+        // Warm 1-2 short responsive "arf! arf!"
+        scheduleBarkSyllable(sink, 0, 360 * pitchVar, 225 * pitchVar, 0.12, 0.18 * baseGain, 760 * pitchVar);
+        if (Math.random() > 0.3) {
+          scheduleBarkSyllable(sink, 0.18 + Math.random() * 0.05, 410 * pitchVar, 255 * pitchVar, 0.11, 0.15 * baseGain, 840 * pitchVar);
+        }
+        break;
+      }
+      case 'happy': {
+        // Bright playful rising greeting bark
+        scheduleBarkSyllable(sink, 0, 395 * pitchVar, 285 * pitchVar, 0.11, 0.17 * baseGain, 880 * pitchVar);
+        scheduleBarkSyllable(sink, 0.16, 465 * pitchVar, 310 * pitchVar, 0.13, 0.16 * baseGain, 960 * pitchVar);
+        break;
+      }
+      case 'curious_crab': {
+        // Short inquisitive mid-high "ruff?" followed by light sniff
+        scheduleBarkSyllable(sink, 0, 440 * pitchVar, 330 * pitchVar, 0.095, 0.14 * baseGain, 920 * pitchVar);
+        playBurstNoise(0.075, 'bandpass', 1850 * pitchVar, 0.055 * baseGain, 2.2, sink, 0.16);
+        break;
+      }
+      case 'warning_crocodile': {
+        // Urgent repeated deep sharp warning barks + protective low growl!
+        scheduleBarkSyllable(sink, 0, 290 * pitchVar, 165 * pitchVar, 0.13, 0.24 * baseGain, 610 * pitchVar);
+        scheduleBarkSyllable(sink, 0.19, 315 * pitchVar, 170 * pitchVar, 0.14, 0.23 * baseGain, 630 * pitchVar);
+        scheduleBarkSyllable(sink, 0.39, 280 * pitchVar, 155 * pitchVar, 0.15, 0.22 * baseGain, 580 * pitchVar);
+        // Low chest growl rumble underneath
+        playTone(118 * pitchVar, 96 * pitchVar, 0.42, 0.11 * baseGain, 'sawtooth', sink, 0.56, 260);
+        break;
+      }
+      case 'excited_dolphin': {
+        // Bouncy bright playful ocean-watching double yip!
+        scheduleBarkSyllable(sink, 0, 470 * pitchVar, 320 * pitchVar, 0.1, 0.17 * baseGain, 1020 * pitchVar);
+        scheduleBarkSyllable(sink, 0.15, 530 * pitchVar, 345 * pitchVar, 0.12, 0.16 * baseGain, 1080 * pitchVar);
+        break;
+      }
+      case 'alert_sound': {
+        // Single attentive mid-register bark
+        scheduleBarkSyllable(sink, 0, 340 * pitchVar, 200 * pitchVar, 0.13, 0.17 * baseGain, 740 * pitchVar);
+        break;
+      }
+      case 'startled': {
+        // Quick surprised high yip
+        scheduleBarkSyllable(sink, 0, 560 * pitchVar, 380 * pitchVar, 0.085, 0.15 * baseGain, 1140 * pitchVar);
+        break;
+      }
+      case 'growl': {
+        playTone(124 * pitchVar, 98 * pitchVar, 0.48, 0.12 * baseGain, 'sawtooth', sink, 0, 270);
+        playBurstNoise(0.42, 'lowpass', 360, 0.055 * baseGain, 1.2, sink, 0);
+        break;
+      }
+      case 'whine': {
+        playTone(640 * pitchVar, 460 * pitchVar, 0.34, 0.075 * baseGain, 'sine', sink, 0);
+        break;
+      }
+      case 'sniff': {
+        playBurstNoise(0.065, 'bandpass', 2100 * pitchVar, 0.055 * baseGain, 2.4, sink, 0);
+        playBurstNoise(0.06, 'bandpass', 2350 * pitchVar, 0.05 * baseGain, 2.4, sink, 0.11);
+        break;
+      }
+      case 'pant': {
+        playBurstNoise(0.08, 'bandpass', 1450 * pitchVar, 0.032 * baseGain, 1.6, sink, 0);
+        playBurstNoise(0.08, 'bandpass', 1280 * pitchVar, 0.028 * baseGain, 1.6, sink, 0.16);
+        break;
+      }
+    }
+  };
+
   const playDogBark = (dist: number) => {
-    if (dist > 30) return;
-    const atten = Math.max(0.1, 1 - dist / 30);
+    if (dist > 34) return;
+    const atten = Math.max(0.1, 1 - dist / 34);
     const pitch = 0.94 + Math.random() * 0.12;
-    playTone(340 * pitch, 195 * pitch, 0.14, 0.16 * atten, 'sawtooth');
-    playBurstNoise(0.09, 'bandpass', 780 * pitch, 0.11 * atten, 1.5);
-    window.setTimeout(() => {
-      playTone(390 * pitch, 215 * pitch, 0.12, 0.13 * atten, 'sawtooth');
-    }, 175);
+    scheduleBarkSyllable(null, 0, 355 * pitch, 210 * pitch, 0.13, 0.16 * atten, 780 * pitch);
+    scheduleBarkSyllable(null, 0.18, 405 * pitch, 235 * pitch, 0.11, 0.13 * atten, 840 * pitch);
   };
 
   const playChopWood = () => {
@@ -291,9 +567,10 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playTone(540, 210, 0.22, 0.06, 'sine');
   };
 
-  const playWaterSplash = (heavy = false) => {
-    playBurstNoise(heavy ? 0.34 : 0.2, 'bandpass', heavy ? 780 : 1200, heavy ? 0.24 : 0.14, 0.8);
-    playTone(heavy ? 240 : 380, 95, heavy ? 0.18 : 0.1, heavy ? 0.16 : 0.09, 'sine');
+  const playWaterSplash = (heavy = false, worldPos?: WorldPoint) => {
+    const sink = worldPos ? createSpatialSink(worldPos, 4.0, 58, true) : null;
+    playBurstNoise(heavy ? 0.34 : 0.2, 'bandpass', heavy ? 780 : 1200, heavy ? 0.24 : 0.14, 0.8, sink);
+    playTone(heavy ? 240 : 380, 95, heavy ? 0.18 : 0.1, heavy ? 0.16 : 0.09, 'sine', sink);
   };
 
   const playReelClick = () => {
@@ -329,10 +606,12 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     unlock,
     setMuted,
     isMuted: () => muted,
+    updateListener,
     updateAmbience,
     playFootstep,
     playDogFootstep,
     playDogBark,
+    playDogVocalisation,
     playChopWood,
     playStoneClink,
     playSparkFire,

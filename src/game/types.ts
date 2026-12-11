@@ -30,7 +30,10 @@ export type ItemId =
   | 'cooked_trout'
   | 'cooked_mahi'
   | 'cooked_trevally'
-  | 'cooked_seabass';
+  | 'cooked_seabass'
+  | 'old_compass'
+  | 'ship_journal'
+  | 'old_map';
 
 export interface ItemDefinition {
   id: ItemId;

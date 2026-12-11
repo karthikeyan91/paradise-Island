@@ -95,6 +95,7 @@ export function stepToolSpringPhysics(
 }
 
 export interface ToolController {
+  attachToHandRigs: (leftHand: HandBoneRig, rightHand: HandBoneRig) => void;
   setEquippedItem: (
     itemId: ItemId | null,
     profile: ToolGripProfile,
@@ -123,12 +124,13 @@ export interface ToolController {
 /**
  * Modular ToolController:
  * - Constructs detailed composite 3D tools anchored at exact ergonomic grip origins inside `rightHand.gripSocket`
+ * - Supports seamless re-parenting onto async-loaded GLB hand bone sockets (`attachToHandRigs`)
  * - Provides left-hand secondary support anchor points (lower axe handle, fishing reel crank, fish body, skewer)
  * - Simulates weight-based spring inertia & physical momentum
  */
 export function createToolController(
-  leftHand: HandBoneRig,
-  rightHand: HandBoneRig,
+  initialLeftAnchor: THREE.Object3D,
+  initialRightAnchor: THREE.Object3D,
   textures: TextureBundle,
 ): ToolController {
   const disposables: { dispose: () => void }[] = [];
@@ -137,14 +139,26 @@ export function createToolController(
     return item;
   };
 
+  let currentLeftParent: THREE.Object3D = initialLeftAnchor;
+  let currentRightParent: THREE.Object3D = initialRightAnchor;
+
   // Dedicated tool socket root inside Right Hand's GripSocket bone (exact palm wrap center!)
   const rightToolRoot = new THREE.Group();
   rightToolRoot.name = 'RightToolRoot';
-  rightHand.gripSocket.add(rightToolRoot);
+  currentRightParent.add(rightToolRoot);
 
   const leftToolRoot = new THREE.Group();
   leftToolRoot.name = 'LeftToolRoot';
-  leftHand.gripSocket.add(leftToolRoot);
+  currentLeftParent.add(leftToolRoot);
+
+  const attachToHandRigs: ToolController['attachToHandRigs'] = (leftHand, rightHand) => {
+    currentRightParent.remove(rightToolRoot);
+    currentLeftParent.remove(leftToolRoot);
+    currentRightParent = rightHand.gripSocket;
+    currentLeftParent = leftHand.gripSocket;
+    currentRightParent.add(rightToolRoot);
+    currentLeftParent.add(leftToolRoot);
+  };
 
   // Materials with realistic roughness/metalness contrast
   const woodMat = track(
@@ -636,14 +650,15 @@ export function createToolController(
   };
 
   return {
+    attachToHandRigs,
     setEquippedItem,
     setSparkIntensity,
     getRodTipWorldPos,
     getLeftSupportPointWorld,
     updateTools,
     dispose: () => {
-      rightHand.gripSocket.remove(rightToolRoot);
-      leftHand.gripSocket.remove(leftToolRoot);
+      currentRightParent.remove(rightToolRoot);
+      currentLeftParent.remove(leftToolRoot);
       disposables.forEach((d) => d.dispose());
     },
   };
