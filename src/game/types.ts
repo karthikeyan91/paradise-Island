@@ -1,4 +1,4 @@
-export type GamePhase = 'title' | 'playing' | 'paused';
+export type GamePhase = 'title' | 'explore' | 'playing' | 'paused';
 
 export type WeatherType = 'sunny' | 'cloudy' | 'rain' | 'thunderstorm';
 
@@ -165,6 +165,8 @@ export interface InteractionPrompt {
     | 'chair'
     | 'radio'
     | 'scooter'
+    | 'boat'
+    | 'ebike'
     | 'dog'
     | 'campfire'
     | 'tree'
@@ -196,6 +198,8 @@ export interface HudSnapshot {
   isSeated: boolean;
   isSeatedOnPatio: boolean;
   birdEyeActive: boolean;
+  selectedExploreIsland: 'home' | 'rainforest' | 'grassland' | null;
+  currentIsland: 'home' | 'rainforest' | 'grassland' | 'ocean';
   carryingVolleyball: boolean;
   roastingProgress: number | null;
   toast: string | null;
@@ -212,6 +216,20 @@ export interface HudSnapshot {
   scooterBattery: number;
   scooterCharging: boolean;
   scooterAtDock: boolean;
+  isDrivingBoat: boolean;
+  boatSpeedKmh: number;
+  boatBattery: number;
+  boatCharging: boolean;
+  boatX: number;
+  boatZ: number;
+  activeBikeIsland: 'rainforest' | 'grassland' | null;
+  bikeSpeedKmh: number;
+  bikeBattery: number;
+  bikeCharging: boolean;
+  rainforestBikeX: number;
+  rainforestBikeZ: number;
+  grasslandBikeX: number;
+  grasslandBikeZ: number;
   playerHeadingDeg: number;
   playerX: number;
   playerZ: number;
@@ -223,12 +241,20 @@ export interface HudSnapshot {
   hasSavedGame: boolean;
 }
 
+export interface VehicleSaveTransform {
+  x: number;
+  z: number;
+  yaw: number;
+  battery: number;
+}
+
 export interface IslandSaveData {
   version: number;
   savedAt: number;
   day: number;
   timeOfDay: number;
   weather: WeatherType;
+  currentIsland?: 'home' | 'rainforest' | 'grassland' | 'ocean';
   player: {
     x: number;
     y: number;
@@ -256,6 +282,9 @@ export interface IslandSaveData {
     z: number;
     yaw: number;
   };
+  boat?: VehicleSaveTransform;
+  rainforestBike?: VehicleSaveTransform;
+  grasslandBike?: VehicleSaveTransform;
   stats: {
     fishCaughtCount: number;
     campfiresLitCount: number;

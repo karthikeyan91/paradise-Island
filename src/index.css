@@ -6,13 +6,22 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: #0b161c;
     color: #f4efe6;
     -webkit-font-smoothing: antialiased;
+  }
+
+  canvas {
+    touch-action: none;
   }
 }
 
@@ -35,6 +44,11 @@
 }
 
 /* Custom subtle scrollbars for inventory/craft panels */
+.island-scroll {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 .island-scroll::-webkit-scrollbar {
   width: 6px;
 }

@@ -1,15 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
-import { getIslandZoneName, mapNormToWorld, worldToMapNorm } from '../game/mapMath';
+import { getAnimalFarmBounds, getVeggieFarmBounds } from '../game/farmLayout';
 import {
-  FRESHWATER_SPOTS,
+  ALL_ISLAND_IDS,
+  ISLANDS_META,
+  type IslandId,
+} from '../game/islandsConfig';
+import {
+  getIslandZoneName,
+  getRadarBoundsForIsland,
+  getRadarNorthPosition,
+  mapNormToWorldInBounds,
+  projectWorldToRadarInBounds,
+  unwrapAngleDeg,
+  worldToMapNormInBounds,
+  type MapBoundsRect,
+} from '../game/mapMath';
+import {
+  ALL_FRESHWATER_SPOTS,
   HOUSE_CENTER,
   MOUNTAIN_CENTER,
   WATER_LEVEL,
   groundHeightAt,
   trailFactorAt,
 } from '../game/terrainMath';
-import { getAnimalFarmBounds, getVeggieFarmBounds } from '../game/farmLayout';
 import type { HudSnapshot } from '../game/types';
 
 interface IslandMinimapProps {
@@ -17,12 +31,11 @@ interface IslandMinimapProps {
 }
 
 /**
- * Renders the true sculpted island topography (ocean bathymetry, shoreline foam,
- * sandy beaches, walking trails, meadow, dense forest hills, elevation contours,
- * and freshwater pools) once onto the map canvas for crisp zero-cost runtime updates.
+ * Renders the true sculpted topography for whichever island (or open three-island ocean)
+ * the player is currently exploring onto the radar canvas. Re-bakes only when `islandId` changes.
  */
-function drawIslandTerrainBase(canvas: HTMLCanvasElement) {
-  const size = 240;
+function drawIslandTerrainBase(canvas: HTMLCanvasElement, islandId: IslandId, bounds: MapBoundsRect) {
+  const size = 280;
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
@@ -42,32 +55,28 @@ function drawIslandTerrainBase(canvas: HTMLCanvasElement) {
     const v = py / (size - 1);
     for (let px = 0; px < size; px++) {
       const u = px / (size - 1);
-      const { x, z } = mapNormToWorld(u, v);
+      const { x, z } = mapNormToWorldInBounds(u, v, bounds);
       const h = groundHeightAt(x, z);
       const idx = (py * size + px) * 4;
 
-      // Freshwater pools (Mountain Spring & Palm Lagoon)
       let inFreshwater = false;
-      for (const spot of FRESHWATER_SPOTS) {
-        if (Math.hypot(x - spot.x, z - spot.z) <= spot.radius + 0.35) {
+      for (const spot of ALL_FRESHWATER_SPOTS) {
+        if (Math.hypot(x - spot.x, z - spot.z) <= spot.radius + 0.5) {
           inFreshwater = true;
           break;
         }
       }
-
       if (inFreshwater) {
         setPixel(idx, 62, 162, 184);
         continue;
       }
 
       if (h <= WATER_LEVEL) {
-        // Bathymetric tropical ocean depth gradient
         const depth = Math.min(1, Math.max(0, -h / 3.8));
         const r = Math.round(32 - depth * 18);
         const g = Math.round(112 - depth * 64);
         const b = Math.round(134 - depth * 62);
-        // Subtle foam crest along coastline
-        if (h > -0.18) {
+        if (h > -0.22) {
           setPixel(idx, 122, 184, 192);
         } else {
           setPixel(idx, r, g, b);
@@ -75,46 +84,58 @@ function drawIslandTerrainBase(canvas: HTMLCanvasElement) {
         continue;
       }
 
-      // Compute directional hillshade for genuine 3D topographic relief on the mountain!
-      const hDx = groundHeightAt(x + 1.4, z) - h;
-      const hDz = groundHeightAt(x, z + 1.4) - h;
+      const hDx = groundHeightAt(x + 1.5, z) - h;
+      const hDz = groundHeightAt(x, z + 1.5) - h;
       const shade = Math.max(0.74, Math.min(1.22, 1.0 - hDx * 0.22 - hDz * 0.22));
+
+      // Color each island by its signature biome palette!
+      const isGrassland = x > 140;
+      const isRainforest = x < -140;
 
       let r = 212;
       let g = 192;
       let b = 148;
 
-      const isMeadowGap = z > -38 && z < 10 && Math.abs(x) < 25 && h > 1.35;
-      if (!isMeadowGap && h < 2.2) {
-        // Warm tropical beach sand
-        const t = h / 2.2;
+      const isHomeMeadow = !isGrassland && !isRainforest && z > -38 && z < 10 && Math.abs(x) < 25 && h > 1.35;
+      if (!isHomeMeadow && h < 1.95) {
+        const t = h / 1.95;
         r = 188 + t * 28;
         g = 166 + t * 28;
         b = 124 + t * 22;
+      } else if (isGrassland) {
+        // Golden savannah hills & acacia woodland
+        const elevT = Math.min(1, Math.max(0, (h - 1.8) / 14.0));
+        r = 182 - elevT * 24;
+        g = 152 - elevT * 26;
+        b = 76 - elevT * 16;
+      } else if (isRainforest) {
+        // Deep lush humid emerald rainforest
+        const elevT = Math.min(1, Math.max(0, (h - 1.8) / 18.0));
+        r = 46 - elevT * 14;
+        g = 114 - elevT * 28;
+        b = 52 - elevT * 14;
       } else {
-        // Coastal meadow -> rainforest foothills -> lush mountain slopes
+        // Home Island coastal meadow & mountain slopes
         const elevT = Math.min(1, Math.max(0, (h - 2.0) / 22.0));
         r = 86 - elevT * 36;
         g = 136 - elevT * 46;
         b = 68 - elevT * 24;
+      }
 
-        // Subtle dirt walking trails
-        const trail = trailFactorAt(x, z);
-        if (trail > 0.25 && h < 13) {
-          const blend = Math.min(0.65, trail * 0.65);
-          r = r * (1 - blend) + 178 * blend;
-          g = g * (1 - blend) + 150 * blend;
-          b = b * (1 - blend) + 108 * blend;
-        }
+      const trail = trailFactorAt(x, z);
+      if (trail > 0.28 && h < 13 && islandId !== 'ocean') {
+        const blend = Math.min(0.62, trail * 0.62);
+        r = r * (1 - blend) + 178 * blend;
+        g = g * (1 - blend) + 150 * blend;
+        b = b * (1 - blend) + 108 * blend;
+      }
 
-        // Crisp topographic elevation contour lines every 4.5m on the mountain!
-        if (h > 4.2) {
-          const mod = h % 4.5;
-          if (mod < 0.28) {
-            r *= 0.84;
-            g *= 0.84;
-            b *= 0.84;
-          }
+      if (h > 4.2 && islandId !== 'ocean') {
+        const mod = h % 4.5;
+        if (mod < 0.28) {
+          r *= 0.85;
+          g *= 0.85;
+          b *= 0.85;
         }
       }
 
@@ -131,221 +152,344 @@ function drawIslandTerrainBase(canvas: HTMLCanvasElement) {
 }
 
 /**
- * Top-right live cartographic island minimap displaying the sculpted island coastline,
- * trails, freshwater springs, cabin, Bodie the dog, solar scooter, campfires,
- * and the player's real-time location + facing direction.
+ * GTA-style heading-up rotating circular radar that seamlessly adapts across
+ * all three islands and the open tropical sea, displaying vehicles, docks, and islands.
  */
 export function IslandMinimap({ hud }: IslandMinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [expanded, setExpanded] = useState(false);
 
+  const continuousHeadingRef = useRef(hud.playerHeadingDeg);
+  const continuousHeadingDeg = unwrapAngleDeg(continuousHeadingRef.current, hud.playerHeadingDeg);
+  continuousHeadingRef.current = continuousHeadingDeg;
+
+  const activeMapMode: IslandId = hud.isDrivingBoat && hud.currentIsland === 'ocean' ? 'ocean' : hud.currentIsland;
+  const bounds = getRadarBoundsForIsland(activeMapMode);
+
   useEffect(() => {
     if (canvasRef.current) {
-      drawIslandTerrainBase(canvasRef.current);
+      drawIslandTerrainBase(canvasRef.current, activeMapMode, bounds);
     }
-  }, []);
+    // Re-bake only when switching islands or entering open ocean
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMapMode]);
 
-  const playerPos = worldToMapNorm(hud.playerX, hud.playerZ);
-  const housePos = worldToMapNorm(HOUSE_CENTER.x, HOUSE_CENTER.z);
-  const mountainPos = worldToMapNorm(MOUNTAIN_CENTER.x, MOUNTAIN_CENTER.z);
-  const wreckPos = worldToMapNorm(-27.5, 47.8);
-  const dogPos = worldToMapNorm(hud.dogX, hud.dogZ);
-  const scooterPos = worldToMapNorm(hud.scooterX, hud.scooterZ);
+  const radarZoom =
+    activeMapMode === 'ocean'
+      ? expanded
+        ? 1.0
+        : 1.25
+      : expanded
+        ? 1.12
+        : hud.isRidingScooter || hud.activeBikeIsland !== null || hud.isDrivingBoat
+          ? 1.42
+          : 1.85;
+
+  const playerRaw = worldToMapNormInBounds(hud.playerX, hud.playerZ, bounds);
   const vfBounds = getVeggieFarmBounds(0);
-  const vfTL = worldToMapNorm(vfBounds.minX, vfBounds.minZ);
-  const vfBR = worldToMapNorm(vfBounds.maxX, vfBounds.maxZ);
+  const vfTL = worldToMapNormInBounds(vfBounds.minX, vfBounds.minZ, bounds);
+  const vfBR = worldToMapNormInBounds(vfBounds.maxX, vfBounds.maxZ, bounds);
   const afBounds = getAnimalFarmBounds(0);
-  const afTL = worldToMapNorm(afBounds.minX, afBounds.minZ);
-  const afBR = worldToMapNorm(afBounds.maxX, afBounds.maxZ);
+  const afTL = worldToMapNormInBounds(afBounds.minX, afBounds.minZ, bounds);
+  const afBR = worldToMapNormInBounds(afBounds.maxX, afBounds.maxZ, bounds);
+
+  const rimClamp = 43.5;
+  const proj = (wx: number, wz: number, clamp?: number) =>
+    projectWorldToRadarInBounds(
+      wx,
+      wz,
+      hud.playerX,
+      hud.playerZ,
+      hud.playerHeadingDeg,
+      radarZoom,
+      bounds,
+      clamp,
+    );
+
+  const houseRadar = proj(HOUSE_CENTER.x, HOUSE_CENTER.z, activeMapMode === 'home' ? rimClamp : undefined);
+  const mountainRadar = proj(MOUNTAIN_CENTER.x, MOUNTAIN_CENTER.z);
+  const wreckRadar = proj(-27.5, 47.8);
+  const scooterRadar = proj(hud.scooterX, hud.scooterZ, activeMapMode === 'home' ? rimClamp : undefined);
+  const dogRadar = proj(hud.dogX, hud.dogZ, activeMapMode === 'home' ? rimClamp : undefined);
+  const boatRadar = proj(hud.boatX, hud.boatZ, rimClamp);
+  const rfBikeRadar = proj(hud.rainforestBikeX, hud.rainforestBikeZ, activeMapMode === 'rainforest' ? rimClamp : undefined);
+  const glBikeRadar = proj(hud.grasslandBikeX, hud.grasslandBikeZ, activeMapMode === 'grassland' ? rimClamp : undefined);
+
+  const northPos = getRadarNorthPosition(hud.playerHeadingDeg, 47.5);
   const zoneName = getIslandZoneName(hud.playerX, hud.playerZ);
 
-  const mapDimClass = expanded ? 'w-[252px] h-[252px]' : 'w-[172px] h-[172px]';
+  const mapDimClass = expanded
+    ? 'w-[184px] h-[184px] sm:w-[244px] sm:h-[244px]'
+    : 'w-[106px] h-[106px] sm:w-[168px] sm:h-[168px]';
+
+  const worldTransform = `rotate(${(-continuousHeadingDeg).toFixed(2)}deg) scale(${radarZoom}) translate(${((0.5 - playerRaw.u) * 100).toFixed(3)}%, ${((0.5 - playerRaw.v) * 100).toFixed(3)}%)`;
 
   return (
     <section
       aria-label="Island Map"
       data-testid="island-minimap"
-      className="pointer-events-auto bg-[#0e1a21e0] border border-[#dfc392]/28 rounded-xl p-2 shadow-lg flex flex-col gap-1.5 select-none transition-all duration-200"
+      data-heading-deg={hud.playerHeadingDeg.toFixed(1)}
+      data-radar-rotation={(-continuousHeadingDeg).toFixed(1)}
+      className="pointer-events-auto flex flex-col items-center gap-1 select-none"
     >
-      {/* Map Viewport */}
-      <div
-        className={`relative ${mapDimClass} rounded-lg overflow-hidden border border-[#dfc392]/22 bg-[#0f3644] transition-all duration-200`}
-      >
-        <canvas
-          ref={canvasRef}
-          className="w-full h-full block"
-          aria-hidden="true"
-        />
-
-        {/* Crisp Vector Landmarks & Live Player Marker Overlay */}
-        <svg
-          viewBox="0 0 100 100"
-          className="absolute inset-0 w-full h-full pointer-events-none"
-          aria-hidden="true"
+      <div className="relative">
+        <div
+          className={`relative ${mapDimClass} rounded-full overflow-hidden border-2 border-[#dfc392]/45 ring-2 ring-[#071117]/85 bg-[#0e303e] shadow-[0_8px_24px_rgba(0,0,0,0.5)] transition-[width,height] duration-200`}
         >
-          {/* Subtle cartographic north/east/south/west hairline ticks */}
-          <line x1="50" y1="0" x2="50" y2="3.5" stroke="#f5e6c8" strokeOpacity="0.45" strokeWidth="0.7" />
-          <line x1="50" y1="96.5" x2="50" y2="100" stroke="#f5e6c8" strokeOpacity="0.3" strokeWidth="0.7" />
-          <line x1="0" y1="50" x2="3.5" y2="50" stroke="#f5e6c8" strokeOpacity="0.3" strokeWidth="0.7" />
-          <line x1="96.5" y1="50" x2="100" y2="50" stroke="#f5e6c8" strokeOpacity="0.3" strokeWidth="0.7" />
-
-          {/* Mountain Peak Triangle Landmark */}
-          <g transform={`translate(${(mountainPos.u * 100).toFixed(2)}, ${(mountainPos.v * 100).toFixed(2)})`}>
-            <polygon
-              points="0,-2.8 2.6,2 -2.6,2"
-              fill="#d5e2c4"
-              fillOpacity="0.78"
-              stroke="#122119"
-              strokeWidth="0.55"
-            />
-          </g>
-
-          {/* Veggie & Fruit Farm (Spike-Wire Garden) */}
-          <rect
-            x={(vfTL.u * 100).toFixed(2)}
-            y={(vfTL.v * 100).toFixed(2)}
-            width={Math.max(2.6, (vfBR.u - vfTL.u) * 100).toFixed(2)}
-            height={Math.max(2.4, (vfBR.v - vfTL.v) * 100).toFixed(2)}
-            rx="0.6"
-            fill="#5fae4c"
-            fillOpacity="0.82"
-            stroke="#c6d0d8"
-            strokeDasharray="0.9 0.55"
-            strokeWidth="0.55"
-          />
-
-          {/* Chicken & Goat Livestock Farm */}
-          <rect
-            x={(afTL.u * 100).toFixed(2)}
-            y={(afTL.v * 100).toFixed(2)}
-            width={Math.max(2.8, (afBR.u - afTL.u) * 100).toFixed(2)}
-            height={Math.max(2.5, (afBR.v - afTL.v) * 100).toFixed(2)}
-            rx="0.6"
-            fill="#c99c58"
-            fillOpacity="0.8"
-            stroke="#5a3c20"
-            strokeWidth="0.6"
-          />
-
-          {/* Wooden Cabin Landmark */}
-          <g transform={`translate(${(housePos.u * 100).toFixed(2)}, ${(housePos.v * 100).toFixed(2)})`}>
-            <polygon
-              points="0,-3.2 3.1,-0.5 2.3,-0.5 2.3,2.6 -2.3,2.6 -2.3,-0.5 -3.1,-0.5"
-              fill="#f3d49c"
-              stroke="#1b140d"
-              strokeWidth="0.7"
-            />
-          </g>
-
-          {/* Abandoned Shipwreck Landmark */}
-          <g transform={`translate(${(wreckPos.u * 100).toFixed(2)}, ${(wreckPos.v * 100).toFixed(2)}) rotate(28)`}>
-            <path
-              d="M -3.1,0.2 L 3.1,0.2 L 2.1,2.2 L -2.2,2.2 Z"
-              fill="#b8926a"
-              stroke="#1a120b"
-              strokeWidth="0.55"
-            />
-            <line x1="0" y1="0.2" x2="0" y2="-2.8" stroke="#e2cfaf" strokeWidth="0.7" />
-            <polygon points="0,-2.6 2.1,-0.6 0,-0.6" fill="#dfd2b4" fillOpacity="0.82" />
-          </g>
-
-          {/* Placed / Lit Campfires */}
-          {hud.mapCampfires.map((cf, i) => {
-            const p = worldToMapNorm(cf.x, cf.z);
-            return (
-              <circle
-                key={`cf-${i}`}
-                cx={p.u * 100}
-                cy={p.v * 100}
-                r={cf.lit ? 2.1 : 1.5}
-                fill={cf.lit ? '#ff9d3b' : '#b89f82'}
-                stroke="#1c1108"
-                strokeWidth="0.6"
-              />
-            );
-          })}
-
-          {/* Solar Scooter Marker */}
-          <g transform={`translate(${(scooterPos.u * 100).toFixed(2)}, ${(scooterPos.v * 100).toFixed(2)})`}>
-            <rect
-              x="-1.7"
-              y="-1.7"
-              width="3.4"
-              height="3.4"
-              rx="0.8"
-              fill="#56d4dc"
-              stroke="#0a1f24"
-              strokeWidth="0.6"
-            />
-          </g>
-
-          {/* Companion Dog (Bodie) Live Marker */}
-          <circle
-            cx={dogPos.u * 100}
-            cy={dogPos.v * 100}
-            r="2.1"
-            fill="#f2c46d"
-            stroke="#241608"
-            strokeWidth="0.65"
-          />
-
-          {/* Player Live Position + Facing View Cone + Directional Arrow */}
-          <g
-            transform={`translate(${(playerPos.u * 100).toFixed(2)}, ${(playerPos.v * 100).toFixed(2)}) rotate(${hud.playerHeadingDeg})`}
+          <div
+            data-testid="radar-world-layer"
+            className="absolute inset-0 w-full h-full will-change-transform"
+            style={{
+              transformOrigin: '50% 50%',
+              transform: worldTransform,
+              transition: 'transform 85ms linear',
+            }}
           >
-            {/* Subtle forward field-of-view wedge pointing North (0 deg = -Y) */}
-            <path
-              d="M 0,0 L -6.5,-13.5 A 15,15 0 0,1 6.5,-13.5 Z"
-              fill="#ffe49e"
-              fillOpacity="0.26"
-            />
-            {/* Crisp high-contrast directional player arrow */}
-            <polygon
-              points="0,-5.2 3.4,3.4 0,1.6 -3.4,3.4"
-              fill="#ff6b3d"
-              stroke="#fff7e8"
-              strokeWidth="0.95"
-              strokeLinejoin="round"
-            />
-          </g>
-        </svg>
+            <canvas ref={canvasRef} className="w-full h-full block" aria-hidden="true" />
 
-        {/* Compass North Indicator */}
-        <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] font-bold tracking-wider text-[#faf1de] bg-[#0c1820bf] px-1.5 py-0.2 rounded leading-tight">
+            {activeMapMode === 'home' && (
+              <svg
+                viewBox="0 0 100 100"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+                aria-hidden="true"
+              >
+                <rect
+                  x={(vfTL.u * 100).toFixed(2)}
+                  y={(vfTL.v * 100).toFixed(2)}
+                  width={Math.max(2.4, (vfBR.u - vfTL.u) * 100).toFixed(2)}
+                  height={Math.max(2.2, (vfBR.v - vfTL.v) * 100).toFixed(2)}
+                  rx="0.6"
+                  fill="#5fae4c"
+                  fillOpacity="0.86"
+                  stroke="#d8e3eb"
+                  strokeDasharray="0.9 0.5"
+                  strokeWidth="0.5"
+                />
+                <rect
+                  x={(afTL.u * 100).toFixed(2)}
+                  y={(afTL.v * 100).toFixed(2)}
+                  width={Math.max(2.6, (afBR.u - afTL.u) * 100).toFixed(2)}
+                  height={Math.max(2.4, (afBR.v - afTL.v) * 100).toFixed(2)}
+                  rx="0.6"
+                  fill="#c99c58"
+                  fillOpacity="0.84"
+                  stroke="#5a3c20"
+                  strokeWidth="0.55"
+                />
+              </svg>
+            )}
+          </div>
+
+          <svg
+            viewBox="0 0 100 100"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+            aria-hidden="true"
+          >
+            <circle
+              cx="50"
+              cy="50"
+              r="24"
+              fill="none"
+              stroke="#f5e6c8"
+              strokeOpacity="0.16"
+              strokeWidth="0.6"
+              strokeDasharray="1.8 2.2"
+            />
+            <circle
+              cx="50"
+              cy="50"
+              r="49"
+              fill="none"
+              stroke="#071117"
+              strokeOpacity="0.45"
+              strokeWidth="2.4"
+            />
+
+            {/* Distant Island Directional Rim Beacons when on ocean or sailing */}
+            {(activeMapMode === 'ocean' || hud.isDrivingBoat) &&
+              ALL_ISLAND_IDS.map((id) => {
+                const meta = ISLANDS_META[id];
+                const p = proj(meta.dock.tipX, meta.dock.tipZ, rimClamp);
+                return (
+                  <g key={id} transform={`translate(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`}>
+                    <circle
+                      r="3.2"
+                      fill={meta.accentHex}
+                      stroke="#0a141b"
+                      strokeWidth="0.85"
+                    />
+                  </g>
+                );
+              })}
+
+            {activeMapMode === 'home' && (
+              <>
+                <g transform={`translate(${mountainRadar.x.toFixed(2)}, ${mountainRadar.y.toFixed(2)})`}>
+                  <polygon
+                    points="0,-3.2 2.9,2.2 -2.9,2.2"
+                    fill="#dce8cb"
+                    fillOpacity="0.88"
+                    stroke="#122119"
+                    strokeWidth="0.65"
+                  />
+                </g>
+
+                <g transform={`translate(${wreckRadar.x.toFixed(2)}, ${wreckRadar.y.toFixed(2)})`}>
+                  <path
+                    d="M -3.1,0.4 L 3.1,0.4 L 2.1,2.4 L -2.2,2.4 Z"
+                    fill="#b8926a"
+                    stroke="#1a120b"
+                    strokeWidth="0.6"
+                  />
+                  <line x1="0" y1="0.4" x2="0" y2="-2.8" stroke="#e2cfaf" strokeWidth="0.75" />
+                  <polygon points="0,-2.6 2.2,-0.5 0,-0.5" fill="#dfd2b4" fillOpacity="0.88" />
+                </g>
+
+                <g
+                  transform={`translate(${houseRadar.x.toFixed(2)}, ${houseRadar.y.toFixed(2)})`}
+                  opacity={houseRadar.clamped ? 0.92 : 1}
+                >
+                  <polygon
+                    points="0,-3.6 3.5,-0.5 2.6,-0.5 2.6,3 -2.6,3 -2.6,-0.5 -3.5,-0.5"
+                    fill="#f5d79c"
+                    stroke="#18120c"
+                    strokeWidth="0.8"
+                  />
+                </g>
+
+                <g transform={`translate(${scooterRadar.x.toFixed(2)}, ${scooterRadar.y.toFixed(2)})`}>
+                  <rect
+                    x="-2"
+                    y="-2"
+                    width="4"
+                    height="4"
+                    rx="0.9"
+                    fill="#56d4dc"
+                    stroke="#0a1f24"
+                    strokeWidth="0.7"
+                  />
+                </g>
+
+                <circle
+                  cx={dogRadar.x}
+                  cy={dogRadar.y}
+                  r="2.4"
+                  fill="#f2c46d"
+                  stroke="#241608"
+                  strokeWidth="0.75"
+                />
+              </>
+            )}
+
+            {/* Rainforest Trail E-Bike Blip */}
+            {activeMapMode === 'rainforest' && (
+              <g transform={`translate(${rfBikeRadar.x.toFixed(2)}, ${rfBikeRadar.y.toFixed(2)})`}>
+                <rect
+                  x="-2.2"
+                  y="-2.2"
+                  width="4.4"
+                  height="4.4"
+                  rx="1"
+                  fill="#6ee7a0"
+                  stroke="#0b2416"
+                  strokeWidth="0.75"
+                />
+              </g>
+            )}
+
+            {/* Grassland Cruiser E-Bike Blip */}
+            {activeMapMode === 'grassland' && (
+              <g transform={`translate(${glBikeRadar.x.toFixed(2)}, ${glBikeRadar.y.toFixed(2)})`}>
+                <rect
+                  x="-2.2"
+                  y="-2.2"
+                  width="4.4"
+                  height="4.4"
+                  rx="1"
+                  fill="#f3b664"
+                  stroke="#291708"
+                  strokeWidth="0.75"
+                />
+              </g>
+            )}
+
+            {/* Placed / Lit Campfires */}
+            {hud.mapCampfires.map((cf, i) => {
+              const p = proj(cf.x, cf.z);
+              return (
+                <circle
+                  key={`cf-${i}`}
+                  cx={p.x}
+                  cy={p.y}
+                  r={cf.lit ? 2.4 : 1.7}
+                  fill={cf.lit ? '#ff9d3b' : '#b89f82'}
+                  stroke="#1c1108"
+                  strokeWidth="0.65"
+                />
+              );
+            })}
+
+            {/* Electric Motorboat Live Blip (always visible / edge-clamped so you never lose your boat!) */}
+            {!hud.isDrivingBoat && (
+              <g transform={`translate(${boatRadar.x.toFixed(2)}, ${boatRadar.y.toFixed(2)})`}>
+                <polygon
+                  points="0,-3.4 2.7,2.4 0,1.4 -2.7,2.4"
+                  fill="#63d8ff"
+                  stroke="#072230"
+                  strokeWidth="0.8"
+                />
+              </g>
+            )}
+
+            {/* Fixed Center GTA Player Blip — Always Pointing Straight UP (Forward) */}
+            <g transform="translate(50, 50)">
+              <path
+                d="M 0,0 L -9.5,-20 A 22,22 0 0,1 9.5,-20 Z"
+                fill="#ffe9b0"
+                fillOpacity="0.22"
+              />
+              <polygon
+                points="0,-6.2 4.1,4.1 0,1.9 -4.1,4.1"
+                fill="#ff6b3d"
+                stroke="#fff8eb"
+                strokeWidth="1.05"
+                strokeLinejoin="round"
+              />
+            </g>
+          </svg>
+        </div>
+
+        <span
+          data-testid="radar-north-blip"
+          aria-hidden="true"
+          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-[18px] h-[18px] sm:w-5 sm:h-5 rounded-full bg-[#0a141be8] border border-[#f2d39c]/75 text-[#fff6e2] text-[9px] sm:text-[10px] font-bold flex items-center justify-center shadow-md"
+          style={{
+            left: `${northPos.x.toFixed(2)}%`,
+            top: `${northPos.y.toFixed(2)}%`,
+          }}
+        >
           N
         </span>
 
-        {/* Expand / Compact Toggle */}
         <button
           type="button"
           tabIndex={-1}
           aria-label={expanded ? 'Compact island map' : 'Expand island map'}
-          title={expanded ? 'Compact map' : 'Expand map'}
+          title={expanded ? 'Compact radar' : 'Expand radar'}
           onClick={(e) => {
             e.currentTarget.blur();
             setExpanded((prev) => !prev);
           }}
-          className="absolute top-1.5 right-1.5 w-6 h-6 rounded bg-[#0c1820cc] hover:bg-[#182d3a] border border-[#dfc392]/25 flex items-center justify-center text-[#f0e6d5] transition-colors cursor-pointer"
+          className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-[#0c1820eb] hover:bg-[#182d3a] border border-[#dfc392]/40 flex items-center justify-center text-[#f0e6d5] shadow-md transition-colors cursor-pointer"
         >
           {expanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
         </button>
       </div>
 
-      {/* Compact Footer: Current Island Zone + Minimal Legend */}
-      <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] leading-none">
+      <div className="bg-[#0e1a21dc] border border-[#dfc392]/24 rounded-md px-2 py-0.5 shadow-md flex items-center gap-1.5 text-[10px] sm:text-[11px] leading-tight max-w-[128px] sm:max-w-[186px]">
         <span className="font-medium text-[#f4ead7] truncate" data-testid="minimap-zone">
           {zoneName}
         </span>
-        <div className="flex items-center gap-2 text-[10px] text-[#bfd0d8] shrink-0">
-          <span className="flex items-center gap-1" title="Your location">
-            <span className="w-2 h-2 rounded-full bg-[#ff6b3d] border border-[#fff7e8]/80 inline-block" />
-            You
-          </span>
-          <span className="flex items-center gap-1" title="Bodie">
-            <span className="w-2 h-2 rounded-full bg-[#f2c46d] inline-block" />
-            Dog
-          </span>
-        </div>
       </div>
     </section>
   );

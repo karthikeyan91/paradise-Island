@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getWeatherProfile } from './gameLogic';
 import {
+  BATHYMETRY_CENTER_Z,
   BATHYMETRY_MAX_H,
   BATHYMETRY_MIN_H,
   BATHYMETRY_WORLD_SPAN,
@@ -64,7 +65,7 @@ export function createAtmosphereAndOcean(
     sunLight.shadow.mapSize.set(2048, 2048);
     sunLight.shadow.camera.near = 5;
     sunLight.shadow.camera.far = 210;
-    const d = 64;
+    const d = 76;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
@@ -73,18 +74,19 @@ export function createAtmosphereAndOcean(
     sunLight.shadow.normalBias = 0.022;
   }
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
   // Cool sky / warm coastal sand Hemisphere fill light (warm-cool contrast)
   const hemiLight = new THREE.HemisphereLight(0x8bc8f0, 0x6b5c47, 0.88);
   scene.add(hemiLight);
 
-  // Horizon-matched exponential fog
-  const fog = new THREE.FogExp2(0x9ed3e8, 0.0026);
+  // Horizon-matched exponential fog tuned for three-island ocean visibility
+  const fog = new THREE.FogExp2(0x9ed3e8, 0.0011);
   scene.fog = fog;
   scene.background = new THREE.Color(0x9ed3e8);
 
   // 2. Sky Dome Shader (Continuous 24-hour gradient + multi-layer tropical clouds + sun/moon + golden scattering)
-  const skyGeo = new THREE.SphereGeometry(760, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(1850, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -194,7 +196,7 @@ export function createAtmosphereAndOcean(
   for (let i = 0; i < starCount; i++) {
     const theta = Math.random() * Math.PI * 2;
     const phi = Math.acos(0.12 + Math.random() * 0.88);
-    const r = 680;
+    const r = 1650;
     starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
     starPos[i * 3 + 1] = r * Math.cos(phi);
     starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -203,7 +205,7 @@ export function createAtmosphereAndOcean(
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
   const starMat = new THREE.PointsMaterial({
     color: 0xf4f7ff,
-    size: 2.3,
+    size: 3.4,
     transparent: true,
     opacity: 0,
     depthWrite: false,
@@ -212,23 +214,22 @@ export function createAtmosphereAndOcean(
   const starPoints = new THREE.Points(starGeo, starMat);
   scene.add(starPoints);
 
-  // 4. Bathymetry DataTexture (true island seabed height & slope at every world coordinate!)
-  const bathymetryTexture = buildBathymetryDataTexture(256);
+  // 4. Bathymetry DataTexture (true 3-island seabed height & slope at every world coordinate!)
+  const bathymetryTexture = buildBathymetryDataTexture(512);
 
-  // 5. Realistic Multi-Directional Gerstner Tropical Ocean Shader
-  // High-detail inner ocean mesh around the island shoreline + seamless horizon skirt to 720m!
-  // Using a radially denser custom-warped 170x170 plane concentrates vertex density near the shoreline
-  // for crisp Gerstner swells while extending seamlessly to the 700m horizon in all 360 degrees.
-  const oceanSegs = 168;
+  // 5. Realistic Multi-Directional Gerstner Tropical Ocean Shader spanning all 3 islands + horizon
+  const oceanSegs = 200;
   const planeOceanGeo = new THREE.PlaneGeometry(2.0, 2.0, oceanSegs, oceanSegs);
   planeOceanGeo.rotateX(-Math.PI / 2);
   const oPos = planeOceanGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < oPos.count; i++) {
     const ux = oPos.getX(i); // -1..1
     const uz = oPos.getZ(i); // -1..1
-    // Non-linear radial expansion: dense ~1.2m spacing near coastline (0..130m), smoothly stretching to 720m horizon
-    const sx = Math.sign(ux) * (Math.abs(ux) * 140.0 + Math.pow(Math.abs(ux), 3.0) * 580.0);
-    const sz = Math.sign(uz) * (Math.abs(uz) * 140.0 + Math.pow(Math.abs(uz), 3.0) * 580.0);
+    // Dense Gerstner swell resolution across the entire 3-island archipelago (0..520m), smoothly stretching to 1500m horizon
+    const sx = Math.sign(ux) * (Math.abs(ux) * 540.0 + Math.pow(Math.abs(ux), 3.0) * 960.0);
+    const sz =
+      BATHYMETRY_CENTER_Z +
+      Math.sign(uz) * (Math.abs(uz) * 540.0 + Math.pow(Math.abs(uz), 3.0) * 960.0);
     oPos.setXYZ(i, sx, 0, sz);
   }
   planeOceanGeo.computeBoundingSphere();
@@ -249,6 +250,7 @@ export function createAtmosphereAndOcean(
       uFogDensity: { value: 0.0026 },
       uBathymetryTex: { value: bathymetryTexture },
       uBathySpan: { value: BATHYMETRY_WORLD_SPAN },
+      uBathyCenterZ: { value: BATHYMETRY_CENTER_Z },
       uBathyMinH: { value: BATHYMETRY_MIN_H },
       uBathyMaxH: { value: BATHYMETRY_MAX_H },
     },
@@ -257,6 +259,7 @@ export function createAtmosphereAndOcean(
       uniform float uWind;
       uniform sampler2D uBathymetryTex;
       uniform float uBathySpan;
+      uniform float uBathyCenterZ;
       uniform float uBathyMinH;
       uniform float uBathyMaxH;
 
@@ -266,12 +269,13 @@ export function createAtmosphereAndOcean(
       varying float vCrest;
 
       float sampleSeabed(vec2 worldXZ) {
-        vec2 uv = worldXZ / uBathySpan + 0.5;
+        vec2 rel = vec2(worldXZ.x, worldXZ.y - uBathyCenterZ);
+        vec2 uv = rel / uBathySpan + 0.5;
         vec2 clamped = clamp(uv, 0.002, 0.998);
         float raw = texture2D(uBathymetryTex, clamped).r;
         float h = mix(uBathyMinH, uBathyMaxH, raw);
         // Outside bathymetry grid -> deep open ocean
-        float outside = step(0.5, max(abs(worldXZ.x), abs(worldXZ.y)) / (uBathySpan * 0.5));
+        float outside = step(0.5, max(abs(rel.x), abs(rel.y)) / (uBathySpan * 0.5));
         return mix(h, -4.4, outside);
       }
 
@@ -305,7 +309,7 @@ export function createAtmosphereAndOcean(
         // Smoothly damp Gerstner displacement as water shallows onto the beach
         float windScale = 0.65 + clamp(uWind, 0.0, 1.6) * 0.72;
         float depthAtten = smoothstep(0.05, 3.2, waterDepth);
-        float distFade = 1.0 - smoothstep(240.0, 620.0, length(wp.xz));
+        float distFade = 1.0 - smoothstep(640.0, 1250.0, length(wp.xz - vec2(0.0, uBathyCenterZ)));
         float scale = windScale * depthAtten * (0.28 + 0.72 * distFade);
 
         vec3 disp = vec3(0.0);
@@ -346,6 +350,7 @@ export function createAtmosphereAndOcean(
       uniform float uFogDensity;
       uniform sampler2D uBathymetryTex;
       uniform float uBathySpan;
+      uniform float uBathyCenterZ;
       uniform float uBathyMinH;
       uniform float uBathyMaxH;
 
@@ -379,8 +384,9 @@ export function createAtmosphereAndOcean(
       }
 
       float sampleSeabedFrag(vec2 worldXZ) {
-        vec2 uv = worldXZ / uBathySpan + 0.5;
-        float outside = step(0.5, max(abs(worldXZ.x), abs(worldXZ.y)) / (uBathySpan * 0.5));
+        vec2 rel = vec2(worldXZ.x, worldXZ.y - uBathyCenterZ);
+        vec2 uv = rel / uBathySpan + 0.5;
+        float outside = step(0.5, max(abs(rel.x), abs(rel.y)) / (uBathySpan * 0.5));
         float raw = texture2D(uBathymetryTex, clamp(uv, 0.002, 0.998)).r;
         return mix(mix(uBathyMinH, uBathyMaxH, raw), -4.5, outside);
       }
@@ -699,14 +705,25 @@ export function createAtmosphereAndOcean(
       _skyHorizon.lerp(_lightningHoriz, lightningFlash * 0.55);
     }
 
-    // Apply key & hemisphere lighting with cloud-shadow drift
+    // Apply key & hemisphere lighting with cloud-shadow drift (tracking active camera XZ across all 3 islands!)
+    const shadowAnchorX = Math.round(cameraPos.x * 0.25) * 4;
+    const shadowAnchorZ = Math.round(cameraPos.z * 0.25) * 4;
+    sunLight.target.position.set(shadowAnchorX, 0, shadowAnchorZ);
+    sunLight.target.updateMatrixWorld();
+
     if (sunElev > -0.05) {
-      sunLight.position.copy(_sunDir).multiplyScalar(92);
+      sunLight.position
+        .copy(_sunDir)
+        .multiplyScalar(92)
+        .add(sunLight.target.position);
       sunLight.color.copy(_sunColor);
       const stormDim = (1 - profile.cloudCover * 0.5) * cloudShadowFactor;
       sunLight.intensity = (0.38 + dayFactor * 2.18) * stormDim + lightningFlash * 2.2;
     } else {
-      sunLight.position.copy(_sunDir).multiplyScalar(-92);
+      sunLight.position
+        .copy(_sunDir)
+        .multiplyScalar(-92)
+        .add(sunLight.target.position);
       sunLight.position.y = Math.max(25, sunLight.position.y);
       sunLight.color.setHex(0x88aae0);
       sunLight.intensity = 0.44 * (1 - profile.cloudCover * 0.5) + lightningFlash * 2.4;
@@ -716,10 +733,10 @@ export function createAtmosphereAndOcean(
     hemiLight.groundColor.setHex(nightFactor > 0.5 ? 0x161f28 : 0x73624d);
     hemiLight.intensity = 0.30 + dayFactor * 0.72 - profile.cloudCover * 0.14;
 
-    // Horizon fog
+    // Horizon fog tuned for atmospheric distance silhouettes across the 3-island archipelago
     _fogColor.copy(_skyHorizon);
     fog.color.copy(_fogColor);
-    fog.density = profile.fogDensity + nightFactor * 0.0012;
+    fog.density = profile.fogDensity * 0.44 + nightFactor * 0.00055;
     (scene.background as THREE.Color).copy(_fogColor);
 
     // Update sky dome uniforms

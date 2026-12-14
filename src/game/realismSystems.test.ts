@@ -3,6 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { solveScooterHandlebarHandPose } from './hands/HandController';
 import {
+  BATHYMETRY_CENTER_Z,
+  BATHYMETRY_WORLD_SPAN,
   buildBathymetryDataTexture,
   computeShoreSwash,
   decodeBathymetryHeight,
@@ -57,10 +59,12 @@ test('Bathymetry DataTexture accurately encodes island elevation & ocean seabed 
   const data = tex.image.data as Uint8Array;
   assert.equal(data.length, 64 * 64 * 4);
 
-  // Center of island (u=0.5, v=0.5 -> world (0,0)) should be above sea level
-  const centerIdx = (32 * 64 + 32) * 4;
+  // Home Island center (world (0,0)) mapped through three-island bathymetry bounds should be dry land
+  const homeCol = Math.floor(0.5 * 64);
+  const homeRow = Math.floor(((0 - BATHYMETRY_CENTER_Z) / BATHYMETRY_WORLD_SPAN + 0.5) * 64);
+  const centerIdx = (homeRow * 64 + homeCol) * 4;
   const centerH = decodeBathymetryHeight(data[centerIdx]);
-  assert.ok(centerH > 1.5, `Island center should be dry land, got ${centerH}`);
+  assert.ok(centerH > 1.5, `Home Island center should be dry land, got ${centerH}`);
 
   // Outer corner (u=0, v=0 -> world (-150,-150)) should be deep seabed (< -2m)
   const cornerH = decodeBathymetryHeight(data[0]);

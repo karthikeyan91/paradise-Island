@@ -1,20 +1,25 @@
 import * as THREE from 'three';
+import {
+  ISLANDS_META,
+  THREE_ISLAND_OVERVIEW_ORBIT,
+  type PlayableIslandId,
+} from './islandsConfig';
 import { groundHeightAt, WATER_LEVEL } from './terrainMath';
 
 export interface BirdEyeOrbitState {
   targetX: number;
   targetZ: number;
   yaw: number; // Radians around Y axis
-  pitch: number; // Elevation angle from horizontal (0.38 .. 1.38 rad)
-  distance: number; // Orbit arm distance (18 .. 145 m)
+  pitch: number; // Elevation angle from horizontal (0.36 .. 1.42 rad)
+  distance: number; // Orbit arm distance (10 .. 560 m)
 }
 
 export const BIRD_EYE_LIMITS = {
   minPitch: 0.36,
   maxPitch: 1.42,
   minDistance: 10,
-  maxDistance: 148,
-  maxPanRadius: 96,
+  maxDistance: 560,
+  maxPanRadius: 480,
   defaultTargetX: 0,
   defaultTargetZ: 2,
   defaultYaw: 0.28,
@@ -29,6 +34,27 @@ export function createDefaultBirdEyeOrbit(): BirdEyeOrbitState {
     yaw: BIRD_EYE_LIMITS.defaultYaw,
     pitch: BIRD_EYE_LIMITS.defaultPitch,
     distance: BIRD_EYE_LIMITS.defaultDistance,
+  };
+}
+
+export function createThreeIslandOverviewOrbit(): BirdEyeOrbitState {
+  return {
+    targetX: THREE_ISLAND_OVERVIEW_ORBIT.targetX,
+    targetZ: THREE_ISLAND_OVERVIEW_ORBIT.targetZ,
+    yaw: THREE_ISLAND_OVERVIEW_ORBIT.yaw,
+    pitch: THREE_ISLAND_OVERVIEW_ORBIT.pitch,
+    distance: THREE_ISLAND_OVERVIEW_ORBIT.distance,
+  };
+}
+
+export function createIslandFocusOrbit(islandId: PlayableIslandId): BirdEyeOrbitState {
+  const o = ISLANDS_META[islandId].overviewOrbit;
+  return {
+    targetX: o.targetX,
+    targetZ: o.targetZ,
+    yaw: o.yaw,
+    pitch: o.pitch,
+    distance: o.distance,
   };
 }
 
@@ -78,7 +104,7 @@ export function computeBirdEyeCameraTransform(
 }
 
 /**
- * Intersects a 3D world ray with the sculpted island terrain heightfield (and ocean surface).
+ * Intersects a 3D world ray with the sculpted three-island terrain heightfield (and ocean surface).
  * Uses coarse ray-marching followed by binary-search refinement for exact mountain/beach/water hits.
  */
 export function intersectRayWithIslandSurface(
@@ -89,8 +115,8 @@ export function intersectRayWithIslandSurface(
   // Ignore rays pointing up into the sky or nearly parallel to the horizon
   if (dir.y >= -0.025) return false;
 
-  const maxDist = 420;
-  const step = 2.0;
+  const maxDist = 1150;
+  const step = 3.0;
   let prevT = 0;
   let prevDelta = origin.y - Math.max(WATER_LEVEL, groundHeightAt(origin.x, origin.z));
 
@@ -127,7 +153,7 @@ export function intersectRayWithIslandSurface(
 
   // Fallback to flat ocean plane if ray exits beyond terrain radius
   const tWater = (WATER_LEVEL - origin.y) / dir.y;
-  if (tWater > 0 && tWater < 600) {
+  if (tWater > 0 && tWater < 1800) {
     outHit.set(origin.x + dir.x * tWater, WATER_LEVEL, origin.z + dir.z * tWater);
     return true;
   }
@@ -179,14 +205,56 @@ export function applyCursorAnchoredZoom(
   });
 }
 
+/**
+ * Pure screen-space drag-pan solver for right-click dragging in Bird's-Eye mode.
+ * Computes ground-plane pan delta matching cursor motion 1:1 across zoom distances,
+ * camera yaw angles, and pitch foreshortening while staying clamped inside island airspace.
+ */
+export function applyScreenDragPan(
+  orbit: BirdEyeOrbitState,
+  deltaX: number,
+  deltaY: number,
+  viewportHeight: number,
+  fovDeg = 50,
+): BirdEyeOrbitState {
+  if (Math.abs(deltaX) < 1e-4 && Math.abs(deltaY) < 1e-4) return orbit;
+  const safeH = Math.max(1, viewportHeight);
+  const worldHeight = 2 * orbit.distance * Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5));
+  const unitsPerPx = worldHeight / safeH;
+
+  // Camera horizontal basis vectors on the ground plane
+  const fwdX = -Math.sin(orbit.yaw);
+  const fwdZ = -Math.cos(orbit.yaw);
+  const rightX = Math.cos(orbit.yaw);
+  const rightZ = -Math.sin(orbit.yaw);
+
+  // Foreshortening compensation so vertical dragging tracks terrain smoothly at shallow pitch
+  const pitchComp = 1 / Math.max(0.38, Math.sin(orbit.pitch));
+
+  // Grab-the-ground convention: dragging right pulls island right -> target shifts left (-right);
+  // dragging down pulls island down -> target shifts forward (+fwd)
+  const shiftRight = -deltaX * unitsPerPx;
+  const shiftFwd = deltaY * unitsPerPx * pitchComp;
+
+  return clampBirdEyeOrbit({
+    ...orbit,
+    targetX: orbit.targetX + rightX * shiftRight + fwdX * shiftFwd,
+    targetZ: orbit.targetZ + rightZ * shiftRight + fwdZ * shiftFwd,
+  });
+}
+
 export interface BirdEyeCameraController {
   isActive: () => boolean;
   isTransitioning: () => boolean;
   getBlendAlpha: () => number;
-  enter: (instant?: boolean) => void;
+  enter: (instant?: boolean, focusIslandId?: PlayableIslandId) => void;
+  enterOverview: (instant?: boolean) => void;
+  focusIsland: (target: PlayableIslandId | 'overview') => void;
+  setSelectedIslandHighlight: (islandId: PlayableIslandId | null) => void;
   exit: () => void;
   resetView: () => void;
   rotateBy: (deltaX: number, deltaY: number) => void;
+  panByScreenDelta: (deltaX: number, deltaY: number, viewportHeight: number, fovDeg?: number) => void;
   zoomBy: (deltaY: number, cursorNdcX?: number, cursorNdcY?: number, camera?: THREE.PerspectiveCamera) => void;
   panByInput: (forward: number, right: number, dt: number) => void;
   update: (params: {
@@ -197,6 +265,7 @@ export interface BirdEyeCameraController {
     playerPos: THREE.Vector3;
     playerYaw: number;
     camera: THREE.PerspectiveCamera;
+    showPlayerMarker?: boolean;
   }) => boolean;
   dispose: () => void;
 }
@@ -204,17 +273,19 @@ export interface BirdEyeCameraController {
 /**
  * Dedicated Free-Roaming 3D Bird's-Eye Island Exploration Camera Controller.
  * Reuses the existing Three.js scene and camera without duplicating geometry,
- * smoothly interpolates in/out of First-Person View, and renders a subtle
- * directional player-location marker strictly while aerial mode is active.
+ * smoothly interpolates in/out of First-Person View, supports Title Explore World
+ * across all three islands, and renders subtle directional & island highlight markers.
  */
 export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCameraController {
   let active = false;
+  let overviewMode = false;
   let blendAlpha = 0; // 0 = pure first-person, 1 = full aerial bird's-eye
+  let highlightedIsland: PlayableIslandId | null = null;
 
   let desiredOrbit = createDefaultBirdEyeOrbit();
   let currentOrbit = createDefaultBirdEyeOrbit();
 
-  // Subtle 3D Player Location Marker (small crisp chevron + ring visible ONLY in Bird's-Eye View!)
+  // Subtle 3D Player Location Marker (small crisp chevron + ring visible ONLY in in-game Bird's-Eye View!)
   const markerGroup = new THREE.Group();
   markerGroup.name = 'BirdEyePlayerMarker';
   markerGroup.visible = false;
@@ -241,7 +312,7 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
   ringMesh.renderOrder = 20;
   markerGroup.add(ringMesh);
 
-  // Small crisp directional chevron indicating player facing direction (-Z when yaw=0, +Z when yaw=PI)
+  // Small crisp directional chevron indicating player facing direction
   const arrowShape = new THREE.Shape();
   arrowShape.moveTo(0, 1.38);
   arrowShape.lineTo(0.54, 0.35);
@@ -249,8 +320,8 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
   arrowShape.lineTo(-0.54, 0.35);
   arrowShape.closePath();
   const arrowGeo = track(new THREE.ShapeGeometry(arrowShape));
-  arrowGeo.rotateX(Math.PI / 2); // Maps +Y shape tip -> +Z; wait: rotateX(-PI/2) maps +Y -> -Z (player forward when yaw=0!)
-  arrowGeo.rotateX(-Math.PI); // Net rotateX(-PI/2): +Y tip now points along -Z!
+  arrowGeo.rotateX(Math.PI / 2);
+  arrowGeo.rotateX(-Math.PI);
   const arrowMat = track(
     new THREE.MeshBasicMaterial({
       color: 0xffe4b3,
@@ -265,7 +336,6 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
   arrowMesh.renderOrder = 21;
   markerGroup.add(arrowMesh);
 
-  // Subtle vertical beacon pin connecting ground to marker ring
   const pinGeo = track(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 8));
   const pinMat = track(
     new THREE.MeshBasicMaterial({
@@ -280,6 +350,23 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
   pinMesh.renderOrder = 19;
   markerGroup.add(pinMesh);
 
+  // Subtle 3D Selected-Island Shoreline Highlight Ring (visible ONLY when selecting an island in Explore World!)
+  const islandRingGeo = track(new THREE.RingGeometry(0.955, 1.0, 64));
+  islandRingGeo.rotateX(-Math.PI / 2);
+  const islandRingMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xf4c372,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const islandHighlightRing = new THREE.Mesh(islandRingGeo, islandRingMat);
+  islandHighlightRing.visible = false;
+  islandHighlightRing.renderOrder = 12;
+  scene.add(islandHighlightRing);
+
   // Scratch math objects (zero allocations in tick!)
   const _aerialPos = new THREE.Vector3();
   const _aerialTarget = new THREE.Vector3();
@@ -290,22 +377,52 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
   const _ndc = new THREE.Vector2();
   const _zoomHit = new THREE.Vector3();
 
-  const enter: BirdEyeCameraController['enter'] = (instant = false) => {
+  const enter: BirdEyeCameraController['enter'] = (instant = false, focusIslandId) => {
     active = true;
-    // Start cleanly centered on the full island overview so player sees house, mountain, beach, shed & shipwreck
-    desiredOrbit = createDefaultBirdEyeOrbit();
+    overviewMode = false;
+    highlightedIsland = null;
+    desiredOrbit = focusIslandId ? createIslandFocusOrbit(focusIslandId) : createDefaultBirdEyeOrbit();
     currentOrbit = { ...desiredOrbit };
     if (instant) {
       blendAlpha = 1;
     }
   };
 
+  const enterOverview: BirdEyeCameraController['enterOverview'] = (instant = true) => {
+    active = true;
+    overviewMode = true;
+    highlightedIsland = null;
+    desiredOrbit = createThreeIslandOverviewOrbit();
+    if (instant) {
+      currentOrbit = { ...desiredOrbit };
+      blendAlpha = 1;
+    }
+  };
+
+  const focusIsland: BirdEyeCameraController['focusIsland'] = (target) => {
+    if (target === 'overview') {
+      desiredOrbit = createThreeIslandOverviewOrbit();
+      highlightedIsland = null;
+    } else {
+      desiredOrbit = createIslandFocusOrbit(target);
+      highlightedIsland = target;
+    }
+  };
+
+  const setSelectedIslandHighlight: BirdEyeCameraController['setSelectedIslandHighlight'] = (islandId) => {
+    highlightedIsland = islandId;
+  };
+
   const exit: BirdEyeCameraController['exit'] = () => {
     active = false;
+    overviewMode = false;
+    highlightedIsland = null;
+    islandHighlightRing.visible = false;
   };
 
   const resetView: BirdEyeCameraController['resetView'] = () => {
-    desiredOrbit = createDefaultBirdEyeOrbit();
+    desiredOrbit = overviewMode ? createThreeIslandOverviewOrbit() : createDefaultBirdEyeOrbit();
+    if (overviewMode) highlightedIsland = null;
   };
 
   const rotateBy: BirdEyeCameraController['rotateBy'] = (deltaX, deltaY) => {
@@ -315,6 +432,15 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
       BIRD_EYE_LIMITS.minPitch,
       BIRD_EYE_LIMITS.maxPitch,
     );
+  };
+
+  const panByScreenDelta: BirdEyeCameraController['panByScreenDelta'] = (
+    deltaX,
+    deltaY,
+    viewportHeight,
+    fovDeg = 50,
+  ) => {
+    desiredOrbit = applyScreenDragPan(desiredOrbit, deltaX, deltaY, viewportHeight, fovDeg);
   };
 
   const zoomBy: BirdEyeCameraController['zoomBy'] = (deltaY, cursorNdcX, cursorNdcY, camera) => {
@@ -337,8 +463,8 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
 
   const panByInput: BirdEyeCameraController['panByInput'] = (forward, right, dt) => {
     if (Math.abs(forward) < 0.01 && Math.abs(right) < 0.01) return;
-    // Pan speed scales naturally with zoom distance so close inspection feels precise & wide overview feels brisk
-    const speed = THREE.MathUtils.lerp(18, 62, (currentOrbit.distance - 16) / 132);
+    // Pan speed scales smoothly across both single-island and full 3-island overview altitude
+    const speed = THREE.MathUtils.lerp(20, 145, Math.min(1, (currentOrbit.distance - 14) / 480));
     const fwdX = -Math.sin(currentOrbit.yaw);
     const fwdZ = -Math.cos(currentOrbit.yaw);
     const rightX = Math.cos(currentOrbit.yaw);
@@ -356,21 +482,23 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
     playerPos,
     playerYaw,
     camera,
+    showPlayerMarker = true,
   }) => {
     const targetAlpha = active ? 1 : 0;
     blendAlpha = THREE.MathUtils.damp(blendAlpha, targetAlpha, active ? 6.2 : 7.5, dt);
     if (!active && blendAlpha < 0.004) {
       blendAlpha = 0;
       markerGroup.visible = false;
+      islandHighlightRing.visible = false;
       return false;
     }
 
     // Smoothly damp aerial orbit parameters
-    currentOrbit.targetX = THREE.MathUtils.damp(currentOrbit.targetX, desiredOrbit.targetX, 7.5, dt);
-    currentOrbit.targetZ = THREE.MathUtils.damp(currentOrbit.targetZ, desiredOrbit.targetZ, 7.5, dt);
-    currentOrbit.yaw = THREE.MathUtils.damp(currentOrbit.yaw, desiredOrbit.yaw, 9.5, dt);
-    currentOrbit.pitch = THREE.MathUtils.damp(currentOrbit.pitch, desiredOrbit.pitch, 9.5, dt);
-    currentOrbit.distance = THREE.MathUtils.damp(currentOrbit.distance, desiredOrbit.distance, 8.5, dt);
+    currentOrbit.targetX = THREE.MathUtils.damp(currentOrbit.targetX, desiredOrbit.targetX, 6.2, dt);
+    currentOrbit.targetZ = THREE.MathUtils.damp(currentOrbit.targetZ, desiredOrbit.targetZ, 6.2, dt);
+    currentOrbit.yaw = THREE.MathUtils.damp(currentOrbit.yaw, desiredOrbit.yaw, 8.2, dt);
+    currentOrbit.pitch = THREE.MathUtils.damp(currentOrbit.pitch, desiredOrbit.pitch, 8.2, dt);
+    currentOrbit.distance = THREE.MathUtils.damp(currentOrbit.distance, desiredOrbit.distance, 7.2, dt);
 
     computeBirdEyeCameraTransform(currentOrbit, _aerialPos, _aerialTarget);
 
@@ -385,10 +513,10 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
     camera.lookAt(_blendedTarget);
     camera.updateMatrixWorld(true);
 
-    // Update subtle Player Location Marker (scaled gently with camera altitude so it stays small & readable)
-    markerGroup.visible = blendAlpha > 0.14;
+    // Subtle Player Location Marker (shown during in-game Bird's-Eye, hidden during Title Explore World!)
+    markerGroup.visible = showPlayerMarker && blendAlpha > 0.14;
     if (markerGroup.visible) {
-      const markerScale = THREE.MathUtils.clamp(currentOrbit.distance / 52, 0.72, 2.2);
+      const markerScale = THREE.MathUtils.clamp(currentOrbit.distance / 52, 0.72, 2.8);
       markerGroup.position.set(
         playerPos.x,
         playerPos.y + 2.4 + Math.sin(time * 2.2) * 0.08,
@@ -402,6 +530,19 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
       pinMat.opacity = 0.45 * fade;
     }
 
+    // Subtle 3D Selected-Island Ring in Explore World
+    if (active && highlightedIsland) {
+      const meta = ISLANDS_META[highlightedIsland];
+      islandHighlightRing.visible = true;
+      islandHighlightRing.position.set(meta.centerX, WATER_LEVEL + 0.85, meta.centerZ);
+      const pulse = 1 + Math.sin(time * 2.4) * 0.018;
+      islandHighlightRing.scale.setScalar(meta.radius * 1.06 * pulse);
+      islandRingMat.color.set(meta.accentHex);
+      islandRingMat.opacity = (0.48 + Math.sin(time * 2.4) * 0.14) * blendAlpha;
+    } else {
+      islandHighlightRing.visible = false;
+    }
+
     return true;
   };
 
@@ -410,15 +551,20 @@ export function createBirdEyeCameraController(scene: THREE.Scene): BirdEyeCamera
     isTransitioning: () => blendAlpha > 0.004 && blendAlpha < 0.996,
     getBlendAlpha: () => blendAlpha,
     enter,
+    enterOverview,
+    focusIsland,
+    setSelectedIslandHighlight,
     exit,
     resetView,
     rotateBy,
+    panByScreenDelta,
     zoomBy,
     panByInput,
     update,
     dispose: () => {
       disposables.forEach((d) => d.dispose());
       scene.remove(markerGroup);
+      scene.remove(islandHighlightRing);
     },
   };
 }

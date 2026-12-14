@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import {
   BIRD_EYE_LIMITS,
   applyCursorAnchoredZoom,
+  applyScreenDragPan,
   clampBirdEyeOrbit,
   computeBirdEyeCameraTransform,
   createDefaultBirdEyeOrbit,
@@ -114,6 +115,30 @@ describe("Bird's-Eye Island Exploration Camera Math", () => {
     // Upward ray into sky returns false
     const skyOk = intersectRayWithIslandSurface(origin, new THREE.Vector3(0, 0.5, -0.86).normalize(), hit);
     assert.equal(skyOk, false);
+  });
+
+  it('pans ground target smoothly in grab-the-ground direction when right-click dragging', () => {
+    // Facing North (yaw = 0): right is +X, forward is -Z
+    const base = { ...createDefaultBirdEyeOrbit(), yaw: 0, targetX: 0, targetZ: 0, distance: 80 };
+
+    // Dragging right (+dx) pulls world right -> camera target shifts West (-X)
+    const draggedRight = applyScreenDragPan(base, 120, 0, 900, 50);
+    assert.ok(draggedRight.targetX < -4, `Expected negative X pan on rightward drag, got ${draggedRight.targetX}`);
+    assert.ok(Math.abs(draggedRight.targetZ) < 1e-4);
+
+    // Dragging down (+dy) pulls world down -> camera target shifts North (-Z)
+    const draggedDown = applyScreenDragPan(base, 0, 120, 900, 50);
+    assert.ok(draggedDown.targetZ < -4, `Expected negative Z pan on downward drag, got ${draggedDown.targetZ}`);
+    assert.ok(Math.abs(draggedDown.targetX) < 1e-4);
+
+    // Closer zoom produces finer (smaller) world pan distance for the same pixel drag
+    const close = { ...base, distance: 20 };
+    const closeDrag = applyScreenDragPan(close, 120, 0, 900, 50);
+    assert.ok(Math.abs(closeDrag.targetX) < Math.abs(draggedRight.targetX) * 0.4);
+
+    // Extreme drag stays safely clamped inside island airspace
+    const extreme = applyScreenDragPan(base, 50000, 50000, 900, 50);
+    assert.ok(Math.hypot(extreme.targetX, extreme.targetZ) <= BIRD_EYE_LIMITS.maxPanRadius + 0.01);
   });
 });
 

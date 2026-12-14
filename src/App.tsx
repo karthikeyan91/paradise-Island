@@ -29,6 +29,8 @@ function createInitialHud(): HudSnapshot {
     isSeated: false,
     isSeatedOnPatio: false,
     birdEyeActive: false,
+    selectedExploreIsland: null,
+    currentIsland: 'home',
     carryingVolleyball: false,
     roastingProgress: null,
     toast: null,
@@ -54,6 +56,20 @@ function createInitialHud(): HudSnapshot {
     scooterBattery: 88,
     scooterCharging: true,
     scooterAtDock: true,
+    isDrivingBoat: false,
+    boatSpeedKmh: 0,
+    boatBattery: 94,
+    boatCharging: true,
+    boatX: 21.5,
+    boatZ: 53.5,
+    activeBikeIsland: null,
+    bikeSpeedKmh: 0,
+    bikeBattery: 92,
+    bikeCharging: true,
+    rainforestBikeX: -231,
+    rainforestBikeZ: 171,
+    grasslandBikeX: 239,
+    grasslandBikeZ: 165,
     playerHeadingDeg: 180,
     playerX: 0,
     playerZ: 15,
@@ -111,8 +127,8 @@ export default function App() {
   }
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#0b161c]">
-      <div ref={mountRef} className="fixed inset-0 w-full h-full" />
+    <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#0b161c]">
+      <div ref={mountRef} className="fixed inset-0 w-full h-full touch-none" />
       <GameHud hud={hud} api={engineRef.current} />
     </main>
   );

@@ -23,8 +23,9 @@ export const GERSTNER_WAVES: readonly GerstnerWaveComponent[] = [
   { dirX: 0.21, dirZ: -0.978, wavelength: 4.8, amplitude: 0.032, steepness: 0.18, speed: 2.28 },
 ];
 
-export const BATHYMETRY_WORLD_SPAN = 300;
+export const BATHYMETRY_WORLD_SPAN = 1040;
 export const BATHYMETRY_HALF_SPAN = BATHYMETRY_WORLD_SPAN * 0.5;
+export const BATHYMETRY_CENTER_Z = 95;
 export const BATHYMETRY_MIN_H = -5.5;
 export const BATHYMETRY_MAX_H = 14.0;
 
@@ -153,24 +154,20 @@ export function decodeBathymetryHeight(byteVal: number): number {
 }
 
 /**
- * Generates a high-precision 256x256 DataTexture encoding island terrain elevation & coastal slope
- * so the ocean shader knows exact water depth (WATER_LEVEL - seabedY) at every world coordinate.
- * R = encoded terrain elevation [-5.5m .. +14.0m]
- * G = encoded slope [0 .. 1.4]
- * B = normalized distance from island center [0 .. 1]
- * A = 255
+ * Generates a high-precision 512x512 DataTexture encoding three-island terrain elevation & coastal slope
+ * so the ocean shader knows exact water depth (WATER_LEVEL - seabedY) around all three islands.
  */
-export function buildBathymetryDataTexture(size = 256): THREE.DataTexture {
+export function buildBathymetryDataTexture(size = 512): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   for (let row = 0; row < size; row++) {
     const v = (row + 0.5) / size;
-    const worldZ = (v - 0.5) * BATHYMETRY_WORLD_SPAN;
+    const worldZ = (v - 0.5) * BATHYMETRY_WORLD_SPAN + BATHYMETRY_CENTER_Z;
     for (let col = 0; col < size; col++) {
       const u = (col + 0.5) / size;
       const worldX = (u - 0.5) * BATHYMETRY_WORLD_SPAN;
       const h = groundHeightAt(worldX, worldZ);
       const slope = terrainSlopeAt(worldX, worldZ);
-      const distNorm = clamp(Math.hypot(worldX, worldZ) / 145, 0, 1);
+      const distNorm = clamp(Math.hypot(worldX, worldZ - BATHYMETRY_CENTER_Z) / 480, 0, 1);
 
       const idx = (row * size + col) * 4;
       data[idx] = encodeBathymetryHeight(h);

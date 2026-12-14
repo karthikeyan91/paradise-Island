@@ -30,6 +30,10 @@ export interface IslandAudioEngine {
     shipwreckDist?: number;
     shipwreckPos?: WorldPoint;
     isInsideShipwreck?: boolean;
+    islandId?: 'home' | 'rainforest' | 'grassland' | 'ocean';
+    waterfallDist?: number;
+    boatSpeed?: number;
+    ebikeSpeed?: number;
   }) => void;
   playFootstep: (surface: SurfaceType, isWetSand?: boolean) => void;
   playDogFootstep: (dist: number) => void;
@@ -56,6 +60,11 @@ export interface IslandAudioEngine {
   playHarvest: () => void;
   playChickenCluck: (distance: number, isRooster?: boolean) => void;
   playGoatBleat: (distance: number) => void;
+  playMonkeyCall: (distance: number) => void;
+  playLemurCall: (distance: number) => void;
+  playHippoGrunt: (distance: number) => void;
+  playTigerGrowl: (distance: number) => void;
+  playZebraSnort: (distance: number) => void;
   playThunder: () => void;
   dispose: () => void;
 }
@@ -71,6 +80,8 @@ export function createIslandAudioEngine(): IslandAudioEngine {
   let fireGain: GainNode | null = null;
   let sizzleGain: GainNode | null = null;
   let wreckWindGain: GainNode | null = null;
+  let waterfallGain: GainNode | null = null;
+  let motorWakeGain: GainNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
 
   let muted = false;
@@ -150,6 +161,9 @@ export function createIslandAudioEngine(): IslandAudioEngine {
       sizzleGain = makeLoopChannel('highpass', 3600, 0.7, false);
       // Hollow wind whistling gently through broken shipwreck ribs
       wreckWindGain = makeLoopChannel('bandpass', 340, 3.6, false);
+      // Rainforest waterfall cascade & electric boat wake water rush
+      waterfallGain = makeLoopChannel('bandpass', 1150, 0.75, true);
+      motorWakeGain = makeLoopChannel('bandpass', 640, 1.1, false);
 
       initialized = true;
     } catch {
@@ -304,6 +318,10 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     shipwreckDist = 999,
     shipwreckPos,
     isInsideShipwreck = false,
+    islandId = 'home',
+    waterfallDist = 999,
+    boatSpeed = 0,
+    ebikeSpeed = 0,
   }) => {
     playerIsIndoors = isIndoors;
     if (!ctx || !initialized || muted) return;
@@ -316,6 +334,8 @@ export function createIslandAudioEngine(): IslandAudioEngine {
       fireGain?.gain.setTargetAtTime(0, now, 0.1);
       sizzleGain?.gain.setTargetAtTime(0, now, 0.1);
       wreckWindGain?.gain.setTargetAtTime(0, now, 0.1);
+      waterfallGain?.gain.setTargetAtTime(0, now, 0.1);
+      motorWakeGain?.gain.setTargetAtTime(0, now, 0.1);
       return;
     }
 
@@ -330,9 +350,19 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     const oceanProx = Math.max(0.18, 1 - Math.min(1, distToOcean / 52));
     oceanGain?.gain.setTargetAtTime(0.24 * oceanProx * waveLfo * indoorAtten, now, 0.18);
 
-    // Wind breeze through palm fronds
+    // Wind breeze through palm fronds (stronger open breeze on Grassland savannah!)
     const windGust = 0.8 + Math.sin(ambienceTime * 0.45 + 1.2) * 0.2;
-    windGain?.gain.setTargetAtTime(0.048 * windStrength * windGust * indoorAtten, now, 0.25);
+    const biomeWindMul = islandId === 'grassland' ? 1.45 : islandId === 'ocean' ? 1.3 : 1.0;
+    windGain?.gain.setTargetAtTime(0.048 * windStrength * windGust * biomeWindMul * indoorAtten, now, 0.25);
+
+    // Rainforest waterfall rushing cascade
+    const wfProx = waterfallDist < 42 ? Math.pow(1 - waterfallDist / 42, 1.5) : 0;
+    waterfallGain?.gain.setTargetAtTime(wfProx * 0.22 * indoorAtten, now, 0.22);
+
+    // Electric boat hull wake water rush & quiet e-bike drivetrain whir
+    const boatNorm = Math.min(1, Math.abs(boatSpeed) / 15);
+    const bikeNorm = Math.min(1, Math.abs(ebikeSpeed) / 11);
+    motorWakeGain?.gain.setTargetAtTime(boatNorm * 0.18 + bikeNorm * 0.045, now, 0.14);
 
     // Tropical rain patter + dedicated cozy roof-rain patter when sheltered inside cabin
     const rainOutdoor = isIndoors ? (doorOpen ? 0.52 : 0.28) : 1.0;
@@ -645,6 +675,38 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     window.setTimeout(() => playTone(285, 225, 0.24, 0.09 * atten, 'triangle'), 110);
   };
 
+  const playMonkeyCall = (distance: number) => {
+    const atten = Math.max(0.05, Math.min(1, 1 - distance / 34));
+    playTone(760, 1180, 0.09, 0.09 * atten, 'triangle');
+    window.setTimeout(() => playTone(1120, 680, 0.11, 0.08 * atten, 'triangle'), 105);
+    window.setTimeout(() => playTone(840, 1260, 0.08, 0.075 * atten, 'sine'), 220);
+  };
+
+  const playLemurCall = (distance: number) => {
+    const atten = Math.max(0.05, Math.min(1, 1 - distance / 34));
+    playTone(980, 740, 0.16, 0.075 * atten, 'sine');
+    window.setTimeout(() => playTone(790, 620, 0.22, 0.065 * atten, 'sine'), 175);
+  };
+
+  const playHippoGrunt = (distance: number) => {
+    const atten = Math.max(0.08, Math.min(1, 1 - distance / 42));
+    playTone(92, 58, 0.32, 0.18 * atten, 'sawtooth', null, 0, 220);
+    window.setTimeout(() => playTone(84, 52, 0.28, 0.15 * atten, 'sawtooth', null, 0, 190), 280);
+    playBurstNoise(0.32, 'lowpass', 240, 0.12 * atten, 1.2);
+  };
+
+  const playTigerGrowl = (distance: number) => {
+    const atten = Math.max(0.08, Math.min(1, 1 - distance / 36));
+    playTone(118, 66, 0.55, 0.17 * atten, 'sawtooth', null, 0, 260);
+    playBurstNoise(0.5, 'bandpass', 220, 0.11 * atten, 1.6);
+  };
+
+  const playZebraSnort = (distance: number) => {
+    const atten = Math.max(0.06, Math.min(1, 1 - distance / 34));
+    playTone(460, 720, 0.12, 0.085 * atten, 'sawtooth', null, 0, 920);
+    playBurstNoise(0.16, 'bandpass', 1100, 0.08 * atten, 1.4);
+  };
+
   const playThunder = () => {
     playBurstNoise(2.4, 'lowpass', 155, 0.38, 0.7);
     playTone(68, 32, 1.8, 0.22, 'sawtooth');
@@ -676,6 +738,11 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playHarvest,
     playChickenCluck,
     playGoatBleat,
+    playMonkeyCall,
+    playLemurCall,
+    playHippoGrunt,
+    playTigerGrowl,
+    playZebraSnort,
     playThunder,
     dispose: () => {
       if (ctx) {
