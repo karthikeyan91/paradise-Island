@@ -204,6 +204,10 @@ export function createHandController(
     animController.triggerAction(action);
   };
 
+  const setFishingRodTier: FirstPersonHandsRig['setFishingRodTier'] = (rodId) => {
+    toolController.setFishingRodTier(rodId);
+  };
+
   const getRodTipWorldPos: FirstPersonHandsRig['getRodTipWorldPos'] = (out) =>
     toolController.getRodTipWorldPos(out);
 
@@ -219,6 +223,10 @@ export function createHandController(
     isRunning,
     isGrounded,
     fishingPhase,
+    fishingCastPower = 0,
+    fishingLineTension = 0,
+    fishingFishDartDir = 0,
+    isReelingInput = false,
     roastingOverFire,
     roastProgress,
     lookDeltaX,
@@ -243,6 +251,10 @@ export function createHandController(
       time,
       profile,
       fishingPhase,
+      fishingCastPower,
+      fishingLineTension,
+      fishingFishDartDir,
+      isReelingInput,
       roastingOverFire,
       roastProgress,
       lookDeltaX,
@@ -336,10 +348,22 @@ export function createHandController(
       const rr = profile.rightHand.rotation;
       const rw = profile.rightHand.wristBend;
 
+      // Subtle cast-charging backswing raise & fish-fight tension brace on the fishing rod
+      const chargeRaiseY =
+        profile.category === 'fishing_rod' && fishingPhase === 'charging' ? fishingCastPower * 0.08 : 0;
+      const chargePullZ =
+        profile.category === 'fishing_rod' && fishingPhase === 'charging' ? fishingCastPower * 0.055 : 0;
+      const chargePitch =
+        profile.category === 'fishing_rod' && fishingPhase === 'charging' ? fishingCastPower * 0.42 : 0;
+      const tensionShake =
+        profile.category === 'fishing_rod' && fishingPhase === 'reeling' && fishingLineTension > 0.65
+          ? Math.sin(time * 42) * 0.004 * (fishingLineTension - 0.65)
+          : 0;
+
       _targetPosR.set(
-        rp[0] + bobX + spring.swayPosX + biteShakeX + anim.rightPosOffset.x,
-        rp[1] - bobY + spring.swayPosY + spring.equipDrop + biteShakeY + anim.rightPosOffset.y,
-        Math.min(-0.24, rp[2] + runTuckZ + wallPullbackZ + anim.rightPosOffset.z),
+        rp[0] + bobX + spring.swayPosX + biteShakeX + tensionShake + anim.rightPosOffset.x,
+        rp[1] - bobY + spring.swayPosY + spring.equipDrop + biteShakeY + chargeRaiseY + anim.rightPosOffset.y,
+        Math.min(-0.24, rp[2] + runTuckZ + wallPullbackZ + chargePullZ + anim.rightPosOffset.z),
       );
 
       if (isRidingScooter) {
@@ -351,7 +375,7 @@ export function createHandController(
       }
 
       _eulerTmp.set(
-        rr[0] + spring.rotLagX + runPumpPitch + (roastingOverFire ? -0.18 : 0),
+        rr[0] + spring.rotLagX + runPumpPitch + chargePitch + (roastingOverFire ? -0.18 : 0),
         rr[1] + spring.rotLagY + (isRidingScooter ? scooterSteer * 0.35 : 0),
         rr[2] + (roastingOverFire ? Math.sin(time * 1.45) * 0.22 : 0),
         'XYZ',
@@ -481,6 +505,7 @@ export function createHandController(
     root,
     triggerAction,
     setEquippedItem,
+    setFishingRodTier,
     getRodTipWorldPos,
     getLoadState,
     update,

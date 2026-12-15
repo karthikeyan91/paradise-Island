@@ -49,7 +49,12 @@ export interface IslandAudioEngine {
   playSparkFire: () => void;
   playFishingCast: () => void;
   playWaterSplash: (heavy?: boolean, worldPos?: WorldPoint) => void;
+  playFishBite: (worldPos?: WorldPoint) => void;
   playReelClick: () => void;
+  playLineTensionCreak: (tension: number) => void;
+  playFishStruggleSplash: (worldPos?: WorldPoint) => void;
+  playFishReleaseSplash: (worldPos?: WorldPoint) => void;
+  playLineSnap: () => void;
   playCatchChime: () => void;
   playEatCrunch: () => void;
   playDoorToggle: () => void;
@@ -599,8 +604,10 @@ export function createIslandAudioEngine(): IslandAudioEngine {
   };
 
   const playFishingCast = () => {
-    playBurstNoise(0.24, 'bandpass', 1200, 0.14, 1.8);
-    playTone(540, 210, 0.22, 0.06, 'sine');
+    playBurstNoise(0.26, 'bandpass', 1320, 0.14, 1.9);
+    playTone(580, 215, 0.24, 0.06, 'sine');
+    // Subtle braided line zing off the spool
+    playTone(2200, 1450, 0.18, 0.025, 'triangle', null, 0.05);
   };
 
   const playWaterSplash = (heavy = false, worldPos?: WorldPoint) => {
@@ -609,8 +616,42 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playTone(heavy ? 240 : 380, 95, heavy ? 0.18 : 0.1, heavy ? 0.16 : 0.09, 'sine', sink);
   };
 
+  const playFishBite = (worldPos?: WorldPoint) => {
+    const sink = worldPos ? createSpatialSink(worldPos, 4.0, 58, true) : null;
+    // Noticeable bobber plunge & water tug
+    playBurstNoise(0.28, 'bandpass', 920, 0.22, 0.9, sink);
+    playTone(320, 118, 0.15, 0.14, 'sine', sink);
+    // Warm crisp harmonic alert chime so the player knows immediately
+    playTone(740, 880, 0.14, 0.08, 'sine', null, 0.04);
+    playTone(1110, 1180, 0.16, 0.055, 'triangle', null, 0.12);
+  };
+
   const playReelClick = () => {
-    playTone(1650 + Math.random() * 200, 900, 0.025, 0.055, 'square');
+    playTone(1680 + Math.random() * 210, 920, 0.022, 0.05, 'square');
+  };
+
+  const playLineTensionCreak = (tension: number) => {
+    const t = Math.max(0, Math.min(1, tension));
+    const freq = 420 + t * 540;
+    playTone(freq, freq * 1.12, 0.075, 0.028 + t * 0.04, 'sawtooth', null, 0, 1200);
+  };
+
+  const playFishStruggleSplash = (worldPos?: WorldPoint) => {
+    const sink = worldPos ? createSpatialSink(worldPos, 4.0, 58, true) : null;
+    playBurstNoise(0.26, 'bandpass', 980 + Math.random() * 260, 0.19, 0.85, sink);
+    playTone(260, 110, 0.12, 0.1, 'sine', sink);
+  };
+
+  const playFishReleaseSplash = (worldPos?: WorldPoint) => {
+    const sink = worldPos ? createSpatialSink(worldPos, 4.0, 58, true) : null;
+    playBurstNoise(0.22, 'bandpass', 1150, 0.15, 0.9, sink);
+    playTone(410, 180, 0.14, 0.09, 'sine', sink);
+    playTone(587.33, 659.25, 0.22, 0.06, 'sine', null, 0.12);
+  };
+
+  const playLineSnap = () => {
+    playTone(1450, 280, 0.11, 0.14, 'sawtooth');
+    playBurstNoise(0.08, 'highpass', 2100, 0.13, 1.5);
   };
 
   const playCatchChime = () => {
@@ -727,7 +768,12 @@ export function createIslandAudioEngine(): IslandAudioEngine {
     playSparkFire,
     playFishingCast,
     playWaterSplash,
+    playFishBite,
     playReelClick,
+    playLineTensionCreak,
+    playFishStruggleSplash,
+    playFishReleaseSplash,
+    playLineSnap,
     playCatchChime,
     playEatCrunch,
     playDoorToggle,

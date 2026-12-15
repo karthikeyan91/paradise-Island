@@ -28,12 +28,16 @@ import {
   Anchor,
   Bike,
   MapPin,
+  Fish,
 } from 'lucide-react';
+import { FISHING_RODS } from '../game/fishingCatalog';
 import { CRAFT_RECIPES, ITEM_CATALOG, canCraftRecipe, getItemCount, isEdibleFood } from '../game/gameLogic';
 import type { IslandEngineApi } from '../game/IslandEngine';
 import { ALL_ISLAND_IDS, ISLANDS_META, type PlayableIslandId } from '../game/islandsConfig';
 import { detectMobileTouchUi } from '../game/mobileControls';
 import type { HudSnapshot, WeatherType } from '../game/types';
+import { FishingHud } from './FishingHud';
+import { FishingJournalModal } from './FishingJournalModal';
 import { IslandLogoEmblem, ItemSvgIcon } from './ItemIcons';
 import { IslandMinimap } from './IslandMinimap';
 import { MobileTouchControls } from './MobileTouchControls';
@@ -589,12 +593,30 @@ export function GameHud({ hud, api }: GameHudProps) {
             api?.toggleInventory();
           }}
           className={`w-8 h-8 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
-            hud.inventoryOpen
+            hud.inventoryOpen && hud.inventoryTab === 'pouch'
               ? 'bg-[#d98c3e] text-[#17110a] border-[#f4c686]'
               : 'bg-[#0e1a21d9] hover:bg-[#192d38] text-[#f0e6d5] border-[#dfc392]/25'
           }`}
         >
           <Backpack className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="top-fishing-journal-btn"
+          aria-label="Open Fishing Journal & Tackle Box [J]"
+          title="Fishing Journal & Tackle [J]"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            api?.openFishingJournal();
+          }}
+          className={`w-8 h-8 sm:w-10 sm:h-10 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+            hud.inventoryOpen && hud.inventoryTab === 'fishing'
+              ? 'bg-[#d98c3e] text-[#17110a] border-[#f4c686]'
+              : 'bg-[#0e1a21d9] hover:bg-[#192d38] text-[#7ec9d1] border-[#dfc392]/25'
+          }`}
+        >
+          <Fish className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           type="button"
@@ -655,8 +677,8 @@ export function GameHud({ hud, api }: GameHudProps) {
             }`}
           />
 
-          {/* Context Prompt right below crosshair (tappable on mobile) */}
-          {hud.prompt && (
+          {/* Context Prompt right below crosshair (hidden during active fishing to keep water & catch unobstructed) */}
+          {hud.prompt && hud.fishingPhase === 'idle' && (
             <button
               type="button"
               tabIndex={-1}
@@ -689,29 +711,7 @@ export function GameHud({ hud, api }: GameHudProps) {
             </button>
           )}
 
-          {/* Active Fishing Reel Meter or Hand-Roasting Gauge */}
-          {(hud.fishingPhase === 'biting' || hud.fishingPhase === 'reeling') && (
-            <div className="mt-3 bg-[#0d1920eb] border border-[#7ec9d1]/45 rounded-lg px-4 py-2.5 min-w-[210px]">
-              <div className="flex justify-between text-xs font-semibold text-[#eaf8fa] mb-1.5">
-                <span>
-                  {hud.fishingPhase === 'biting'
-                    ? isMobileUi
-                      ? 'Fish Bite! Tap Use'
-                      : 'Fish Bite! Click LMB'
-                    : isMobileUi
-                      ? 'Reeling In... Hold Use'
-                      : 'Reeling In... Hold LMB'}
-                </span>
-                <span className="font-mono-tabular">{hud.fishingReelProgress}%</span>
-              </div>
-              <div className="h-2 rounded-full bg-black/50 overflow-hidden">
-                <div
-                  className="h-full bg-[#5ec8d4] transition-all duration-100"
-                  style={{ width: `${Math.max(8, hud.fishingReelProgress)}%` }}
-                />
-              </div>
-            </div>
-          )}
+          {/* Hand-Roasting Gauge (Fishing HUD is rendered by <FishingHud /> below) */}
 
           {hud.roastingProgress !== null && (
             <div className="mt-3 bg-[#0d1920eb] border border-[#f2a852]/45 rounded-lg px-4 py-2 min-w-[190px]">
@@ -820,14 +820,22 @@ export function GameHud({ hud, api }: GameHudProps) {
         </div>
       )}
 
+      {/* Minimal Cast n Chill Fishing HUD (Tackle Strip, Charge Meter, Bite Alert, Tension Reel & Catch Card) */}
+      <FishingHud hud={hud} api={api} isMobileUi={isMobileUi} />
+
       {/* Calm Patio Relaxation Hint when seated on Front Patio Lounge Chair */}
-      {hud.phase === 'playing' && !hud.inventoryOpen && !hud.radioOpen && !hud.birdEyeActive && hud.isSeatedOnPatio && (
-        <div className="fixed bottom-24 sm:bottom-28 left-1/2 -translate-x-1/2 bg-[#0e1a21d9] border border-[#e4c288]/25 rounded-lg px-3.5 py-1.5 text-[11px] sm:text-xs text-[#f3e9d8] text-center max-w-[calc(100vw-24px)]">
-          {isMobileUi
-            ? "Ocean-View Patio Lounge · Drag to look · Tap Stand to rise"
-            : "Ocean-View Patio Lounge · Press E to stand · Press R for Patio Radio · Press M for Bird's-Eye View"}
-        </div>
-      )}
+      {hud.phase === 'playing' &&
+        !hud.inventoryOpen &&
+        !hud.radioOpen &&
+        !hud.birdEyeActive &&
+        hud.isSeatedOnPatio &&
+        hud.fishingPhase === 'idle' && (
+          <div className="fixed bottom-24 sm:bottom-28 left-1/2 -translate-x-1/2 bg-[#0e1a21d9] border border-[#e4c288]/25 rounded-lg px-3.5 py-1.5 text-[11px] sm:text-xs text-[#f3e9d8] text-center max-w-[calc(100vw-24px)]">
+            {isMobileUi
+              ? 'Ocean-View Patio Lounge · Select Rod to Fish · Drag to look · Tap Stand'
+              : "Ocean-View Patio Lounge · [4] Fish from Patio · [E] Stand · [R] Patio Radio · [M] Bird's-Eye"}
+          </div>
+        )}
 
       {/* Subtle Pointer-Lock Click Hint when unlocked & playing (desktop only) */}
       {hud.phase === 'playing' &&
@@ -838,6 +846,7 @@ export function GameHud({ hud, api }: GameHudProps) {
         !inVehicle &&
         !hud.birdEyeActive &&
         !hud.isSeatedOnPatio &&
+        hud.fishingPhase === 'idle' &&
         !hud.gamepadConnected && (
           <div className="fixed bottom-28 left-1/2 -translate-x-1/2 text-xs text-[#efe5d4] hud-text-shadow whitespace-nowrap">
             Click view to look around · Press M for Bird&apos;s-Eye View · Press R for Patio Radio · Press I for Pouch
@@ -959,9 +968,25 @@ export function GameHud({ hud, api }: GameHudProps) {
             </div>
           </div>
 
+          {hud.boatStationaryCanFish && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="boat-fish-toggle-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                api?.toggleBoatFishing();
+              }}
+              className="pointer-events-auto px-3.5 py-1.5 rounded-lg bg-[#16313c] hover:bg-[#1f4452] border border-[#7ec9d1]/50 text-xs font-semibold text-[#dff7fa] flex items-center gap-1.5 cursor-pointer transition-colors shadow-lg"
+            >
+              <Fish className="w-3.5 h-3.5 text-[#7ec9d1]" />
+              <span>Fish from Boat [4]</span>
+            </button>
+          )}
+
           {!isMobileUi && (
             <div className="text-xs text-[#f0e7d6] hud-text-shadow whitespace-nowrap">
-              W/S Throttle · A/D Steer Helm · Mouse Look · E Dock &amp; Disembark
+              W/S Throttle · A/D Steer Helm · {hud.boatStationaryCanFish ? '4 Fish from Boat · ' : ''}E Dock &amp; Disembark
             </div>
           )}
         </div>
@@ -1025,7 +1050,9 @@ export function GameHud({ hud, api }: GameHudProps) {
         <div className="fixed bottom-2.5 sm:bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 sm:gap-1.5 pointer-events-auto max-w-[calc(100vw-16px)]">
           {equippedDef && (
             <div className="text-[11px] sm:text-xs text-[#f5ecdc] hud-text-shadow flex items-center gap-1.5 sm:gap-2">
-              <span className="font-semibold">{equippedDef.name}</span>
+              <span className="font-semibold">
+                {equipped?.id === 'fishing_rod' ? FISHING_RODS[hud.equippedRodId].name : equippedDef.name}
+              </span>
               <span aria-hidden="true" className="hidden sm:inline opacity-60">·</span>
               <span className="hidden sm:inline text-[#dcd0bb]">{equippedDef.roleClue}</span>
             </div>
@@ -1066,24 +1093,61 @@ export function GameHud({ hud, api }: GameHudProps) {
         </div>
       )}
 
-      {/* --- 3. INVENTORY, STORAGE & CRAFTING MODAL ([I]) --- */}
+      {/* --- 3. INVENTORY, CRAFTING & FISHING JOURNAL MODAL ([I] / [J]) --- */}
       {hud.phase === 'playing' && hud.inventoryOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Island Pouch and Crafting"
+          aria-label="Island Pouch and Fishing Journal"
           className="fixed inset-0 bg-[#081116b8] flex items-center justify-center p-4 pointer-events-auto"
         >
-          <div className="w-full max-w-3xl max-h-[82vh] bg-[#101e26] border border-[#e4c288]/30 rounded-xl shadow-2xl flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-[#faf3e6]">
-                  Island Pouch &amp; Craft Bench
-                </h2>
-                <p className="text-xs text-[#b9c7cf] mt-0.5">
-                  Fish caught: {hud.fishCaughtCount} · Campfires lit: {hud.campfiresLitCount} · Click food to eat or tools to equip
-                </p>
+          <div className="w-full max-w-4xl max-h-[85vh] bg-[#101e26] border border-[#e4c288]/30 rounded-xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-white/10">
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#faf3e6]">
+                    {hud.inventoryTab === 'fishing'
+                      ? 'Fishing Journal & Tackle Box'
+                      : 'Island Pouch & Craft Bench'}
+                  </h2>
+                  <p className="text-xs text-[#b9c7cf] mt-0.5">
+                    Fish caught: {hud.fishCaughtCount} · Campfires lit: {hud.campfiresLitCount} ·{' '}
+                    {hud.inventoryTab === 'fishing'
+                      ? 'Equip rods, select bait & track all 12 island species'
+                      : 'Click food to eat or tools to equip'}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 bg-[#0b151b] border border-white/10 rounded-lg p-1">
+                  <button
+                    type="button"
+                    data-testid="modal-tab-pouch"
+                    onClick={() => api?.setInventoryTab('pouch')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      hud.inventoryTab === 'pouch'
+                        ? 'bg-[#d98c3e] text-[#17110a]'
+                        : 'text-[#cad8df] hover:bg-white/6'
+                    }`}
+                  >
+                    <Backpack className="w-3.5 h-3.5" />
+                    <span>Supplies &amp; Craft</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="modal-tab-fishing"
+                    onClick={() => api?.setInventoryTab('fishing')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      hud.inventoryTab === 'fishing'
+                        ? 'bg-[#d98c3e] text-[#17110a]'
+                        : 'text-[#cad8df] hover:bg-white/6'
+                    }`}
+                  >
+                    <Fish className="w-3.5 h-3.5" />
+                    <span>Fishing Journal</span>
+                  </button>
+                </div>
               </div>
+
               <button
                 type="button"
                 aria-label="Close inventory"
@@ -1094,6 +1158,9 @@ export function GameHud({ hud, api }: GameHudProps) {
               </button>
             </div>
 
+            {hud.inventoryTab === 'fishing' ? (
+              <FishingJournalModal hud={hud} api={api} />
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-6 overflow-y-auto island-scroll">
               {/* Left Column: Collected Items & Tools */}
               <div>
@@ -1197,6 +1264,7 @@ export function GameHud({ hud, api }: GameHudProps) {
                 </div>
               </div>
             </div>
+            )}
           </div>
         </div>
       )}

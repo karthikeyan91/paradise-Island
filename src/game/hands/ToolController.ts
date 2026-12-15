@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { FishingRodId } from '../fishingCatalog';
+import { createRealisticFishingRodRig } from '../fishingRodModels';
 import { ITEM_CATALOG, isRawFish } from '../gameLogic';
 import type { TextureBundle } from '../textures';
 import type { FishingPhase, ItemId } from '../types';
@@ -102,6 +104,7 @@ export interface ToolController {
     roastingFishId?: ItemId | null,
     roastProgress?: number,
   ) => void;
+  setFishingRodTier: (rodId: FishingRodId) => void;
   setSparkIntensity: (intensity: number) => void;
   getRodTipWorldPos: (out: THREE.Vector3) => THREE.Vector3;
   getLeftSupportPointWorld: (profile: ToolGripProfile, out: THREE.Vector3) => boolean;
@@ -110,6 +113,10 @@ export interface ToolController {
     time: number;
     profile: ToolGripProfile;
     fishingPhase: FishingPhase;
+    fishingCastPower?: number;
+    fishingLineTension?: number;
+    fishingFishDartDir?: number;
+    isReelingInput?: boolean;
     roastingOverFire: boolean;
     roastProgress: number;
     lookDeltaX: number;
@@ -179,14 +186,6 @@ export function createToolController(
       envMapIntensity: 0.18,
     }),
   );
-  const bambooMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xc0954f,
-      roughness: 0.56,
-      metalness: 0.04,
-      envMapIntensity: 0.28,
-    }),
-  );
   const stoneMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x4f565c,
@@ -217,13 +216,6 @@ export function createToolController(
     new THREE.MeshStandardMaterial({
       color: 0xa78a5b,
       roughness: 0.94,
-      envMapIntensity: 0.18,
-    }),
-  );
-  const corkMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x9b7042,
-      roughness: 0.88,
       envMapIntensity: 0.18,
     }),
   );
@@ -321,59 +313,9 @@ export function createToolController(
   strikerGroup.visible = false;
   rightToolRoot.add(strikerGroup);
 
-  // --- 4. BAMBOO FISHING ROD (Origin 0,0,0 = Cork grip; animated spinning reel crank at [-0.048, -0.024, -0.155]) ---
-  const rodGroup = new THREE.Group();
-  const rodCork = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0155, 0.0175, 0.24, 12)), corkMat);
-  rodCork.rotation.x = Math.PI / 2;
-  rodCork.position.z = -0.015;
-  rodGroup.add(rodCork);
-  const reelSeat = new THREE.Mesh(track(new THREE.CylinderGeometry(0.017, 0.017, 0.055, 12)), brassMat);
-  reelSeat.rotation.x = Math.PI / 2;
-  reelSeat.position.z = -0.145;
-  rodGroup.add(reelSeat);
-  const rodShaft1 = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0095, 0.0145, 0.94, 10)), bambooMat);
-  rodShaft1.rotation.x = Math.PI / 2;
-  rodShaft1.position.z = -0.6;
-  rodGroup.add(rodShaft1);
-  // Line guide rings along bamboo blank
-  for (const gz of [-0.38, -0.72, -1.0]) {
-    const guide = new THREE.Mesh(track(new THREE.TorusGeometry(0.011, 0.0018, 6, 12)), brassMat);
-    guide.position.set(0, -0.016, gz);
-    rodGroup.add(guide);
-  }
-  const rodTipPivot = new THREE.Group();
-  rodTipPivot.position.z = -1.06;
-  rodGroup.add(rodTipPivot);
-  const rodShaft2 = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0042, 0.0095, 0.94, 8)), bambooMat);
-  rodShaft2.rotation.x = Math.PI / 2;
-  rodShaft2.position.z = -0.47;
-  rodTipPivot.add(rodShaft2);
-  const rodTipMarker = new THREE.Object3D();
-  rodTipMarker.position.set(0, 0, -0.94);
-  rodTipPivot.add(rodTipMarker);
-
-  // Detailed Reel Drum + Rotating Crank Arm + Knob (where left hand's pinched fingers physically crank!)
-  const reelPivot = new THREE.Group();
-  reelPivot.position.set(-0.026, -0.024, -0.155);
-  rodGroup.add(reelPivot);
-  const reelDrum = new THREE.Mesh(track(new THREE.CylinderGeometry(0.028, 0.028, 0.028, 14)), woodMat);
-  reelDrum.rotation.z = Math.PI / 2;
-  reelPivot.add(reelDrum);
-  const reelRim = new THREE.Mesh(track(new THREE.TorusGeometry(0.029, 0.003, 6, 14)), brassMat);
-  reelRim.rotation.y = Math.PI / 2;
-  reelRim.position.x = -0.014;
-  reelPivot.add(reelRim);
-  const crankArm = new THREE.Mesh(track(new THREE.BoxGeometry(0.005, 0.036, 0.007)), brassMat);
-  crankArm.position.set(-0.021, 0.015, 0);
-  reelPivot.add(crankArm);
-  const crankKnob = new THREE.Mesh(track(new THREE.CylinderGeometry(0.006, 0.006, 0.016, 8)), woodMat);
-  crankKnob.rotation.z = Math.PI / 2;
-  crankKnob.position.set(-0.028, 0.031, 0);
-  reelPivot.add(crankKnob);
-  const reelCrankHandleMarker = new THREE.Object3D();
-  reelCrankHandleMarker.position.set(-0.03, 0.031, 0);
-  reelPivot.add(reelCrankHandleMarker);
-
+  // --- 4. REALISTIC 4-TIER CURVING FISHING ROD (cork/EVA grip, spinning reel, 6-segment curving blank & guides!) ---
+  const realisticRod = track(createRealisticFishingRodRig(textures));
+  const rodGroup = realisticRod.group;
   rodGroup.visible = false;
   rightToolRoot.add(rodGroup);
 
@@ -648,16 +590,12 @@ export function createToolController(
     }
   };
 
-  const getRodTipWorldPos = (out: THREE.Vector3) => {
-    rodTipMarker.getWorldPosition(out);
-    return out;
-  };
+  const getRodTipWorldPos = (out: THREE.Vector3) => realisticRod.getRodTipWorldPos(out);
 
   const getLeftSupportPointWorld: ToolController['getLeftSupportPointWorld'] = (profile, out) => {
     if (!activeToolObj || !profile.leftSupportPointOnTool) return false;
     if (profile.category === 'fishing_rod') {
-      // Track the actual rotating crank handle knob!
-      reelCrankHandleMarker.getWorldPosition(out);
+      realisticRod.getReelCrankWorldPos(out);
       return true;
     }
     _localSupport.set(...profile.leftSupportPointOnTool);
@@ -671,6 +609,10 @@ export function createToolController(
     time,
     profile,
     fishingPhase,
+    fishingCastPower = 0,
+    fishingLineTension = 0,
+    fishingFishDartDir = 0,
+    isReelingInput = false,
     roastingOverFire,
     roastProgress,
     lookDeltaX,
@@ -689,19 +631,18 @@ export function createToolController(
       isGrounded,
     });
 
-    // Fishing rod flex & spinning reel crank animation
+    // Multi-segment fishing rod dynamic curvature & spinning reel crank animation
     if (profile.category === 'fishing_rod') {
-      let targetFlex = 0.06;
-      if (fishingPhase === 'waiting') {
-        targetFlex = 0.09 + Math.sin(time * 2.1) * 0.025;
-      } else if (fishingPhase === 'biting') {
-        targetFlex = 0.38 + Math.sin(time * 28) * 0.09;
-      } else if (fishingPhase === 'reeling') {
-        targetFlex = 0.48 + Math.sin(time * 13) * 0.055;
-        reelPhase += dt * 11.5;
-        reelPivot.rotation.x = reelPhase;
-      }
-      rodTipPivot.rotation.x = THREE.MathUtils.damp(rodTipPivot.rotation.x, -targetFlex, 11, dt);
+      const res = realisticRod.update({
+        dt,
+        time,
+        phase: fishingPhase,
+        castPower: fishingCastPower,
+        lineTension: fishingLineTension,
+        fishDartDir: fishingFishDartDir,
+        isReeling: isReelingInput,
+      });
+      reelPhase = res.reelPhase;
     }
 
     // Roasting stick gentle basting turn over campfire flames
@@ -719,6 +660,7 @@ export function createToolController(
   return {
     attachToHandRigs,
     setEquippedItem,
+    setFishingRodTier: (rodId) => realisticRod.setRodTier(rodId),
     setSparkIntensity,
     getRodTipWorldPos,
     getLeftSupportPointWorld,

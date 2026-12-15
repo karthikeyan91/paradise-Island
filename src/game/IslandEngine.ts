@@ -6,6 +6,26 @@ import { createCampfireVisualSystem } from './campfireSystem';
 import { createDogCompanion } from './dogCompanion';
 import { createDualSenseController } from './dualSenseController';
 import { createFirstPersonHands } from './firstPersonHands';
+import { createUnderwaterFishSystem } from './fishModels3D';
+import {
+  computeBiteWaitSeconds,
+  createInitialFishingFight,
+  createInitialFishingJournal,
+  FISHING_BAIT_ORDER,
+  FISHING_BAITS,
+  FISHING_RODS,
+  FISHING_ZONE_LABELS,
+  generateFishSpecimen,
+  recordFishCatch,
+  rollFishSpecies,
+  sanitizeFishingJournal,
+  stepFishingFight,
+  validateWaterCastTarget,
+  type FishingBaitId,
+  type FishingFightState,
+  type FishingJournalState,
+  type FishingRodId,
+} from './fishingCatalog';
 import { createFishingVisuals } from './fishingVisuals';
 import { createSandFootprintSystem } from './sandFootprints';
 import { getHouseRainShelterVolume, isPointUnderRainShelter } from './rainShelter';
@@ -51,7 +71,6 @@ import {
   isRawFish,
   ITEM_CATALOG,
   parseSaveData,
-  pickRandomFish,
   SAVE_STORAGE_KEY,
   serializeSaveData,
   startCookingOnCampfire,
@@ -61,14 +80,13 @@ import { buildCosyWoodenHouse } from './houseBuilder';
 import { createAtmosphereAndOcean } from './oceanAndSky';
 import { createPatioRadioPlayer } from './radioPlayer';
 import {
-  FRESHWATER_SPOTS,
+  ALL_FRESHWATER_SPOTS,
   groundHeightAt,
   HOUSE_CENTER,
   HOUSE_FLOOR_Y,
   HOUSE_HALF_D,
   HOUSE_HALF_W,
   isInsideHouseFootprint,
-  isNearOceanShore,
   isSuitableForCampfire,
   surfaceTypeAt,
   WATER_LEVEL,
@@ -128,6 +146,14 @@ export interface IslandEngineApi {
   pauseGame: () => void;
   returnToTitle: () => void;
   toggleInventory: () => void;
+  openFishingJournal: () => void;
+  setInventoryTab: (tab: 'pouch' | 'fishing') => void;
+  equipFishingRod: (rodId: FishingRodId) => void;
+  selectFishingBait: (baitId: FishingBaitId) => void;
+  cycleFishingBait: () => void;
+  restockBait: () => void;
+  resolvePendingCatch: (action: 'keep' | 'release') => void;
+  toggleBoatFishing: () => void;
   toggleRadio: () => void;
   toggleBirdEye: () => void;
   resetBirdEye: () => void;
@@ -259,6 +285,7 @@ export function createIslandEngine(
   const rainShelters = [getHouseRainShelterVolume(), scooter.shedRainShelter];
   const campfireVis = createCampfireVisualSystem(scene, textures);
   const fishingVis = createFishingVisuals(scene);
+  const underwaterFish = createUnderwaterFishSystem(scene, groundHeightAt);
   const audio = createIslandAudioEngine();
   let radioLoadedOnce = false;
   const radio = createPatioRadioPlayer(() => {
@@ -280,6 +307,7 @@ export function createIslandEngine(
   // 4. Core Simulation State
   let phase: GamePhase = 'title';
   let inventoryOpen = false;
+  let inventoryTab: 'pouch' | 'fishing' = 'pouch';
   let radioOpen = false;
   let pointerLocked = false;
   let day = 1;
@@ -329,16 +357,63 @@ export function createIslandEngine(
   let fishCaughtCount = 0;
   let campfiresLitCount = 0;
 
+  let fishingJournal: FishingJournalState = createInitialFishingJournal();
+  let fishingFight: FishingFightState | null = null;
+  let boatFishingMode = false;
+  let lastTensionSoundTime = 0;
+  let lastStruggleSplashTime = 0;
+  let prevPadR2Held = false;
+
+  const ROCKY_COAST_ZONES = [
+    { x: 42, z: 34, radius: 18 },
+    { x: -38, z: 22, radius: 16 },
+    { x: -46, z: -20, radius: 18 },
+    { x: 48, z: -18, radius: 18 },
+  ] as const;
+
   const fishing: FishingStateData = {
     phase: 'idle',
     rodRigged: true,
     timer: 0,
     biteTimer: 0,
+    castPower: 0,
+    castTargetValid: false,
+    castTargetX: 0,
+    castTargetY: WATER_LEVEL,
+    castTargetZ: 0,
+    castOriginX: 0,
+    castOriginY: 0,
+    castOriginZ: 0,
+    castFlightT: 0,
     reelProgress: 0,
+    lineTension: 0,
+    fishStamina: 1,
+    fishBehavior: 'resting',
+    fishDartDir: 1,
+    zone: 'beach_shore',
+    waterDepth: 1.5,
+    isFreshwater: false,
     hookedFish: null,
+    hookedSpeciesId: null,
+    hookedSpecimen: null,
     bobberX: 0,
-    bobberY: 0,
+    bobberY: WATER_LEVEL,
     bobberZ: 0,
+  };
+
+  const resetFishingToIdle = () => {
+    fishing.phase = 'idle';
+    fishing.timer = 0;
+    fishing.castPower = 0;
+    fishing.castFlightT = 0;
+    fishing.reelProgress = 0;
+    fishing.lineTension = 0;
+    fishing.fishStamina = 1;
+    fishing.fishBehavior = 'resting';
+    fishing.hookedFish = null;
+    fishing.hookedSpeciesId = null;
+    fishing.hookedSpecimen = null;
+    fishingFight = null;
   };
 
   // Hand roasting state when holding roasting_stick near lit campfire
@@ -369,8 +444,16 @@ export function createIslandEngine(
         : null;
 
   const isInAnyVehicle = () => isRidingScooter || isDrivingBoat || ridingEBikeId !== null;
+  const isBoatStationary = () => isDrivingBoat && Math.abs(boat.state.speed) < 0.85;
+  const isFishingRodActive = () =>
+    (boatFishingMode && isDrivingBoat) || (!isInAnyVehicle() && getEquippedItem() === 'fishing_rod');
 
   const syncHandsEquipped = () => {
+    hands.setFishingRodTier(fishingJournal.equippedRodId);
+    if (boatFishingMode && isDrivingBoat) {
+      hands.setEquippedItem('fishing_rod');
+      return;
+    }
     if (isInAnyVehicle()) {
       hands.setEquippedItem(null);
       return;
@@ -382,6 +465,9 @@ export function createIslandEngine(
 
   const standUpFromSeat = () => {
     if (!isSeated) return;
+    if (fishing.phase !== 'idle') {
+      resetFishingToIdle();
+    }
     isSeated = false;
     seatedMode = 'none';
     const safe = resolvePlayerPosition(seatReturnPos.x, seatReturnPos.z);
@@ -425,20 +511,22 @@ export function createIslandEngine(
     if (isInAnyVehicle()) return;
     isSeated = false;
     seatedMode = 'none';
-    fishing.phase = 'idle';
-    fishing.hookedFish = null;
+    resetFishingToIdle();
+    boatFishingMode = false;
     isDrivingBoat = true;
     playerYaw = boat.state.yaw + Math.PI;
     playerPitch = -0.04;
     playerPos.set(boat.state.x, boat.state.y, boat.state.z);
     syncHandsEquipped();
     dualSense.triggerHaptic('ui');
-    showToast('Boarded Solar Electric Motorboat! Steer with W/S/A/D · Press E to dock & disembark.', 4.2);
+    showToast('Boarded Solar Motorboat! W/S/A/D to sail · Stop & press [4] to fish from the boat · [E] to dock.', 4.4);
     pushHud();
   };
 
   const disembarkBoat = () => {
     if (!isDrivingBoat) return;
+    resetFishingToIdle();
+    boatFishingMode = false;
     isDrivingBoat = false;
     boat.getDismountPos(_tempPos);
     const dockY = newWorld.getDockFloorY(_tempPos.x, _tempPos.z);
@@ -525,6 +613,7 @@ export function createIslandEngine(
         inventory,
         equippedSlot,
         rodRigged: fishing.rodRigged,
+        fishingJournal,
         campfires,
         house: { ...houseState },
         dog: {
@@ -565,6 +654,9 @@ export function createIslandEngine(
       inventory = parsed.inventory;
       equippedSlot = parsed.equippedSlot;
       fishing.rodRigged = parsed.rodRigged;
+      fishingJournal = sanitizeFishingJournal(parsed.fishingJournal);
+      resetFishingToIdle();
+      boatFishingMode = false;
       campfires = parsed.campfires || [];
       houseState = parsed.house || houseState;
       dog.state.x = parsed.dog.x;
@@ -572,7 +664,7 @@ export function createIslandEngine(
       dog.state.happiness = parsed.dog.happiness;
       dog.state.hunger = parsed.dog.hunger;
       dog.state.thirst = parsed.dog.thirst;
-      fishCaughtCount = parsed.stats?.fishCaughtCount ?? 0;
+      fishCaughtCount = Math.max(parsed.stats?.fishCaughtCount ?? 0, fishingJournal.totalCaught);
       campfiresLitCount = parsed.stats?.campfiresLitCount ?? 0;
       volleyball.restoreSaveState(parsed.volleyball ?? null);
       boat.restoreSaveState(parsed.boat);
@@ -704,8 +796,71 @@ export function createIslandEngine(
     pushHud();
   };
 
+  const evaluateCastTarget = (power: number) => {
+    camera.getWorldDirection(_camDir);
+    const rodSpec = FISHING_RODS[fishingJournal.equippedRodId];
+    return validateWaterCastTarget({
+      originX: playerPos.x,
+      originZ: playerPos.z,
+      dirX: _camDir.x,
+      dirZ: _camDir.z,
+      power,
+      maxCastDist: rodSpec.maxCastDist,
+      waterLevel: WATER_LEVEL,
+      groundHeightAt,
+      freshwaterSpots: ALL_FRESHWATER_SPOTS,
+      isSeatedOnPatio: isSeated && seatedMode === 'patio_chair',
+      isOnDock: newWorld.getDockFloorY(playerPos.x, playerPos.z) !== null,
+      isOnStationaryBoat: boatFishingMode && isDrivingBoat,
+      shipwreckPos: SHIPWRECK_POS,
+      rockyZones: ROCKY_COAST_ZONES,
+      blockingBoxes: allWallColliders,
+    });
+  };
+
+  const releaseChargedCast = () => {
+    if (fishing.phase !== 'charging') return;
+    const res = evaluateCastTarget(Math.max(0.2, fishing.castPower));
+    if (!res.valid) {
+      resetFishingToIdle();
+      showToast(res.reason || 'Aim at open water, a dock, or a freshwater pond to cast.');
+      pushHud();
+      return;
+    }
+    hands.triggerAction('cast');
+    audio.playFishingCast();
+    hands.getRodTipWorldPos(_rodTip);
+    fishing.phase = 'casting';
+    fishing.timer = 0.56;
+    fishing.castFlightT = 0;
+    fishing.castOriginX = _rodTip.x;
+    fishing.castOriginY = _rodTip.y;
+    fishing.castOriginZ = _rodTip.z;
+    fishing.castTargetValid = true;
+    fishing.castTargetX = res.landingX;
+    fishing.castTargetY = res.landingY;
+    fishing.castTargetZ = res.landingZ;
+    fishing.bobberX = _rodTip.x;
+    fishing.bobberY = _rodTip.y;
+    fishing.bobberZ = _rodTip.z;
+    fishing.zone = res.zone;
+    fishing.waterDepth = res.waterDepth;
+    fishing.isFreshwater = res.isFreshwater;
+    fishing.reelProgress = 0;
+    fishing.lineTension = 0;
+    fishing.hookedFish = null;
+    fishing.hookedSpeciesId = null;
+    fishing.hookedSpecimen = null;
+    fishingFight = null;
+    showToast(`Cast into ${FISHING_ZONE_LABELS[res.zone]}... relax and wait for a bite.`, 2.6);
+    pushHud();
+  };
+
   const handlePrimaryAction = () => {
-    if (phase !== 'playing' || inventoryOpen || radioOpen || isInAnyVehicle() || birdEye.isActive()) return;
+    const canFishFromBoat = boatFishingMode && isDrivingBoat;
+    if (phase !== 'playing' || inventoryOpen || radioOpen || birdEye.isActive()) return;
+    if (isInAnyVehicle() && !canFishFromBoat) return;
+    if (fishing.phase === 'caught') return; // Wait for Keep / Release choice!
     audio.unlock();
 
     if (volleyball.isCarried()) {
@@ -718,14 +873,19 @@ export function createIslandEngine(
       return;
     }
 
+    const eq = canFishFromBoat ? 'fishing_rod' : getEquippedItem();
+
+    // Seated patio chair: allow seamless first-person fishing when holding the fishing rod!
     if (isSeated) {
-      if (seatedMode === 'patio_chair') return; // Stay peacefully seated when clicking to look around!
-      standUpFromSeat();
-      showToast('Stood up.');
-      return;
+      if (seatedMode === 'patio_chair') {
+        if (eq !== 'fishing_rod') return;
+      } else {
+        standUpFromSeat();
+        showToast('Stood up.');
+        return;
+      }
     }
 
-    const eq = getEquippedItem();
     camera.getWorldDirection(_camDir);
 
     // 1. Stone Axe: Chop nearby driftwood log
@@ -799,45 +959,72 @@ export function createIslandEngine(
       return;
     }
 
-    // 4. Bamboo Fishing Rod: Cast / Hook / Reel
+    // 4. Complete Relaxing Fishing Rod: Hold to Charge -> Release to Cast -> Hook -> Tension Reel!
     if (eq === 'fishing_rod') {
       if (!fishing.rodRigged) {
-        showToast('Open Inventory [I] -> Craft to attach Fishing Line & Hook.');
+        showToast('Open Pouch [I] -> Craft to attach Fishing Line & Hook.');
         return;
       }
       if (fishing.phase === 'idle') {
-        // Check ocean proximity & facing water
-        const probeX = playerPos.x + _camDir.x * 11;
-        const probeZ = playerPos.z + _camDir.z * 11;
-        const probeH = groundHeightAt(probeX, probeZ);
-        if (!isNearOceanShore(playerPos.x, playerPos.z) && probeH > WATER_LEVEL + 0.1) {
-          showToast('Walk down to the sandy beach and face the ocean to cast.');
-          return;
-        }
-        hands.triggerAction('cast');
-        audio.playFishingCast();
-        fishing.phase = 'casting';
-        fishing.timer = 0.55;
-        fishing.bobberX = playerPos.x + _camDir.x * 10.5;
-        fishing.bobberZ = playerPos.z + _camDir.z * 10.5;
-        fishing.bobberY = WATER_LEVEL;
-        fishing.reelProgress = 0;
-        fishing.hookedFish = null;
-        showToast('Cast line into the waves... wait for a bite.');
+        // Begin charging cast power (releasing LMB / USE / R2 casts!)
+        fishing.phase = 'charging';
+        fishing.castPower = 0.16;
+        const preview = evaluateCastTarget(fishing.castPower);
+        fishing.castTargetValid = preview.valid;
+        fishing.castTargetX = preview.landingX;
+        fishing.castTargetY = preview.landingY;
+        fishing.castTargetZ = preview.landingZ;
+        fishing.zone = preview.zone;
         pushHud();
       } else if (fishing.phase === 'waiting') {
-        fishing.phase = 'idle';
-        showToast('Reeled line back in.');
+        resetFishingToIdle();
+        showToast('Reeled line back in.', 1.8);
         pushHud();
       } else if (fishing.phase === 'biting') {
+        // Set the hook and begin tension-based fish fight!
+        const baitSpec = FISHING_BAITS[fishingJournal.selectedBaitId];
+        if (baitSpec.consumable && fishingJournal.baitCounts[baitSpec.id] > 0) {
+          fishingJournal = {
+            ...fishingJournal,
+            baitCounts: {
+              ...fishingJournal.baitCounts,
+              [baitSpec.id]: Math.max(0, fishingJournal.baitCounts[baitSpec.id] - 1),
+            },
+          };
+          if (fishingJournal.baitCounts[baitSpec.id] === 0) {
+            fishingJournal = { ...fishingJournal, selectedBaitId: 'artificial_lure' };
+          }
+        }
+        const speciesId =
+          fishing.hookedSpeciesId ??
+          rollFishSpecies({
+            zone: fishing.zone,
+            waterDepth: fishing.waterDepth,
+            period: getTimePeriod(timeOfDay),
+            weather,
+            rodId: fishingJournal.equippedRodId,
+            baitId: fishingJournal.selectedBaitId,
+            randVal: Math.random(),
+          });
+        const specimen =
+          fishing.hookedSpecimen ??
+          generateFishSpecimen(speciesId, fishing.zone, Math.random(), Math.random());
+
+        fishing.hookedSpeciesId = speciesId;
+        fishing.hookedSpecimen = specimen;
+        fishing.hookedFish = specimen.cookableItemId;
         fishing.phase = 'reeling';
-        fishing.hookedFish = pickRandomFish(Math.random());
-        fishing.reelProgress = 0.18;
-        audio.playWaterSplash(true);
-        showToast('Fish hooked! Hold Left Click to reel it in!');
+        fishingFight = createInitialFishingFight(speciesId);
+        fishing.reelProgress = fishingFight.reelProgress;
+        fishing.lineTension = fishingFight.lineTension;
+        fishing.fishStamina = fishingFight.fishStamina;
+        fishing.fishBehavior = fishingFight.fishBehavior;
+        fishing.fishDartDir = fishingFight.dartDir;
+        audio.playWaterSplash(true, { x: fishing.bobberX, y: fishing.bobberY, z: fishing.bobberZ });
+        fishingVis.triggerSplash(fishing.bobberX, fishing.bobberY, fishing.bobberZ, 1.25);
+        showToast('Hooked! Hold Left Click to reel — release to ease line tension.', 2.8);
         pushHud();
       } else if (fishing.phase === 'reeling') {
-        fishing.reelProgress = Math.min(1, fishing.reelProgress + 0.14);
         audio.playReelClick();
       }
       return;
@@ -979,11 +1166,10 @@ export function createIslandEngine(
       return;
     }
 
-    // If fishing, reel back line
-    if (fishing.phase !== 'idle') {
-      fishing.phase = 'idle';
-      fishing.hookedFish = null;
-      showToast('Reeled line back in.');
+    // If fishing, cancel / reel line back in (works from patio chair & boat too!)
+    if (fishing.phase !== 'idle' && fishing.phase !== 'caught') {
+      resetFishingToIdle();
+      showToast('Reeled line back in.', 1.8);
       pushHud();
       return;
     }
@@ -1576,7 +1762,7 @@ export function createIslandEngine(
     }
 
     // 6. Freshwater Spring / Pool Refresh
-    for (const spot of FRESHWATER_SPOTS) {
+    for (const spot of ALL_FRESHWATER_SPOTS) {
       const d = Math.hypot(playerPos.x - spot.x, playerPos.z - spot.z);
       if (d < spot.radius + 2.2) {
         consider(
@@ -1689,7 +1875,14 @@ export function createIslandEngine(
 
     if (code === 'KeyI') {
       e.preventDefault();
+      inventoryTab = 'pouch';
       toggleInventory();
+      return;
+    }
+
+    if (code === 'KeyJ') {
+      e.preventDefault();
+      openFishingJournal();
       return;
     }
 
@@ -1700,6 +1893,18 @@ export function createIslandEngine(
     }
 
     if (inventoryOpen || radioOpen) return;
+
+    // Quick Keep [E] / Release [X] keyboard shortcuts during catch showcase!
+    if (fishing.phase === 'caught') {
+      if (code === 'KeyE' || code === 'Enter') {
+        e.preventDefault();
+        resolvePendingCatch('keep');
+      } else if (code === 'KeyX' || code === 'Backspace') {
+        e.preventDefault();
+        resolvePendingCatch('release');
+      }
+      return;
+    }
 
     if (!keys.has(code)) {
       if (code === 'Space') {
@@ -1716,9 +1921,13 @@ export function createIslandEngine(
         } else if (activeInteractFn) {
           activeInteractFn();
         }
+      } else if (code === 'KeyB') {
+        if (isFishingRodActive()) {
+          cycleFishingBait();
+        }
       } else if (code === 'KeyF') {
         if (!isInAnyVehicle()) {
-          // Cycle hotbar slot cleanly
+          if (fishing.phase !== 'idle') resetFishingToIdle();
           equippedSlot = (equippedSlot + 1) % 8;
           syncHandsEquipped();
           pushHud();
@@ -1728,9 +1937,14 @@ export function createIslandEngine(
       } else if (code.startsWith('Digit')) {
         const num = parseInt(code.slice(5), 10);
         if (num >= 1 && num <= 8) {
-          equippedSlot = num - 1;
-          syncHandsEquipped();
-          pushHud();
+          if (isDrivingBoat && num === 4) {
+            toggleBoatFishing();
+          } else if (!isInAnyVehicle()) {
+            if (fishing.phase !== 'idle' && num !== 4) resetFishingToIdle();
+            equippedSlot = num - 1;
+            syncHandsEquipped();
+            pushHud();
+          }
         }
       }
     }
@@ -1820,7 +2034,12 @@ export function createIslandEngine(
   };
 
   const onMouseUp = (e: MouseEvent) => {
-    if (e.button === 0) mouseDownLeft = false;
+    if (e.button === 0) {
+      mouseDownLeft = false;
+      if (fishing.phase === 'charging') {
+        releaseChargedCast();
+      }
+    }
     if (e.button === 2) mouseDownRight = false;
     isDraggingLook = false;
     if (
@@ -1995,6 +2214,16 @@ export function createIslandEngine(
       dogDistance: Math.round(Math.hypot(dog.state.x - playerPos.x, dog.state.z - playerPos.z)),
       fishingPhase: fishing.phase,
       fishingReelProgress: Math.round(fishing.reelProgress * 100),
+      fishingCastPower: Math.round(fishing.castPower * 100),
+      fishingCastValid: fishing.castTargetValid,
+      fishingLineTension: Math.round(fishing.lineTension * 100),
+      fishingFishBehavior: fishing.fishBehavior,
+      fishingZone: fishing.zone,
+      fishingPendingCatch: fishing.phase === 'caught' ? fishing.hookedSpecimen : null,
+      fishingJournal,
+      equippedRodId: fishingJournal.equippedRodId,
+      selectedBaitId: fishingJournal.selectedBaitId,
+      boatStationaryCanFish: isBoatStationary() && !boatFishingMode,
       rodRigged: fishing.rodRigged,
       isSeated,
       isSeatedOnPatio: isSeated && seatedMode === 'patio_chair',
@@ -2006,6 +2235,7 @@ export function createIslandEngine(
       campfiresLitCount,
       muted: audio.isMuted(),
       inventoryOpen,
+      inventoryTab,
       radioOpen,
       radio: radio.getSnapshot(),
       playerHeadingDeg: Math.round(heading * 10) / 10,
@@ -2504,23 +2734,33 @@ export function createIslandEngine(
               wallColliders: allWallColliders,
             });
 
-            const throttleIn = THREE.MathUtils.clamp(
-              keyFwd + touchMoveY + (pad.r2Held ? 1 : 0) - (pad.l2Held ? 1 : 0) - (pad.connected ? pad.moveY : 0),
+            const rawThrottleIn = THREE.MathUtils.clamp(
+              keyFwd + touchMoveY + (pad.r2Held && !boatFishingMode ? 1 : 0) - (pad.l2Held ? 1 : 0) - (pad.connected ? pad.moveY : 0),
               -1,
               1,
             );
+            // Pressing throttle smoothly stows fishing rod and resumes sailing!
+            if (boatFishingMode && Math.abs(rawThrottleIn) > 0.15) {
+              boatFishingMode = false;
+              if (fishing.phase !== 'idle') resetFishingToIdle();
+              syncHandsEquipped();
+              pushHud();
+            }
+            const throttleIn = boatFishingMode ? 0 : rawThrottleIn;
             scooterThrottleIn = throttleIn;
-            const steerIn = THREE.MathUtils.clamp(
-              keySide + touchMoveX + (pad.connected ? pad.moveX : 0),
-              -1,
-              1,
-            );
+            const steerIn = boatFishingMode
+              ? 0
+              : THREE.MathUtils.clamp(
+                  keySide + touchMoveX + (pad.connected ? pad.moveX : 0),
+                  -1,
+                  1,
+                );
 
             const prevBoatYaw = boat.state.yaw;
             boat.update({
               dt,
               time: simTime,
-              isDriving: true,
+              isDriving: !boatFishingMode,
               throttleInput: throttleIn,
               steerInput: steerIn,
               timeOfDay,
@@ -2607,10 +2847,9 @@ export function createIslandEngine(
 
             // First-Person Movement (WASD / Arrows / Touch Joystick / DualSense Left Stick)
             if (!isSeated) {
-            // Cancel fishing if player walks away
-            if ((Math.abs(fwdIn) > 0.12 || Math.abs(sideIn) > 0.12) && fishing.phase !== 'idle') {
-              fishing.phase = 'idle';
-              fishing.hookedFish = null;
+            // Cancel fishing if player walks away (but keep catch showcase or charging intact if stationary)
+            if ((Math.abs(fwdIn) > 0.14 || Math.abs(sideIn) > 0.14) && fishing.phase !== 'idle' && fishing.phase !== 'caught') {
+              resetFishingToIdle();
             }
 
             _forward.set(-Math.sin(playerYaw), 0, -Math.cos(playerYaw));
@@ -2807,63 +3046,183 @@ export function createIslandEngine(
         playerYaw,
         camera,
       });
-      // Keep ocean-view patio lounge & Bird's-Eye aerial exploration unobstructed by held tools
+      // Keep Bird's-Eye unobstructed; on patio chair show hands ONLY when fishing rod is equipped!
+      const patioHoldingRod = isSeated && seatedMode === 'patio_chair' && getEquippedItem() === 'fishing_rod';
       const hideHandsForRelaxOrAerial =
         (aerialOverride && birdEye.getBlendAlpha() >= 0.12) ||
-        (isSeated && seatedMode === 'patio_chair');
+        (isSeated && seatedMode === 'patio_chair' && !patioHoldingRod);
       hands.root.visible = !hideHandsForRelaxOrAerial;
 
-      // Update Fishing Mechanics
+      // Update Complete Relaxing Fishing Mechanics (never cancelled when switching to Bird's-Eye View!)
       if (phase === 'playing') {
-        if (fishing.phase === 'casting') {
+        // Release charged cast on DualSense R2 release as well
+        if (prevPadR2Held && !pad.r2Held && fishing.phase === 'charging') {
+          releaseChargedCast();
+        }
+        prevPadR2Held = pad.r2Held;
+
+        const rodActiveNow = isFishingRodActive();
+        const reelHeldNow = mouseDownLeft || pad.r2Held;
+
+        if (fishing.phase === 'idle' && rodActiveNow && !birdEye.isActive() && !inventoryOpen && !radioOpen) {
+          // Subtle live water preview so target reticle highlights valid fishing spots
+          const preview = evaluateCastTarget(0.55);
+          fishing.castTargetValid = preview.valid;
+          fishing.castTargetX = preview.landingX;
+          fishing.castTargetY = preview.landingY;
+          fishing.castTargetZ = preview.landingZ;
+          fishing.zone = preview.zone;
+        } else if (fishing.phase === 'charging') {
+          if (!rodActiveNow) {
+            resetFishingToIdle();
+          } else {
+            fishing.castPower = Math.min(1, fishing.castPower + dt * 0.85);
+            const preview = evaluateCastTarget(fishing.castPower);
+            fishing.castTargetValid = preview.valid;
+            fishing.castTargetX = preview.landingX;
+            fishing.castTargetY = preview.landingY;
+            fishing.castTargetZ = preview.landingZ;
+            fishing.zone = preview.zone;
+            if (!mouseDownLeft && !pad.r2Held && !touchPrimaryHeld) {
+              releaseChargedCast();
+            }
+          }
+        } else if (fishing.phase === 'casting') {
           fishing.timer -= dt;
+          fishing.castFlightT = THREE.MathUtils.clamp(1 - fishing.timer / 0.56, 0, 1);
+          const ft = fishing.castFlightT;
+          const arcH = Math.sin(ft * Math.PI) * (1.8 + fishing.castPower * 2.6);
+          fishing.bobberX = THREE.MathUtils.lerp(fishing.castOriginX, fishing.castTargetX, ft);
+          fishing.bobberZ = THREE.MathUtils.lerp(fishing.castOriginZ, fishing.castTargetZ, ft);
+          fishing.bobberY = THREE.MathUtils.lerp(fishing.castOriginY, fishing.castTargetY, ft) + arcH;
+
           if (fishing.timer <= 0) {
             fishing.phase = 'waiting';
-            fishing.biteTimer = 3.5 + Math.random() * 4.2;
-            audio.playWaterSplash(false);
+            fishing.bobberX = fishing.castTargetX;
+            fishing.bobberY = fishing.castTargetY;
+            fishing.bobberZ = fishing.castTargetZ;
+            fishing.biteTimer = computeBiteWaitSeconds({
+              zone: fishing.zone,
+              baitId: fishingJournal.selectedBaitId,
+              period: getTimePeriod(timeOfDay),
+              weather,
+              randVal: Math.random(),
+            });
+            audio.playWaterSplash(false, { x: fishing.bobberX, y: fishing.bobberY, z: fishing.bobberZ });
+            fishingVis.triggerSplash(fishing.bobberX, fishing.bobberY, fishing.bobberZ, 1.0);
           }
         } else if (fishing.phase === 'waiting') {
+          // Gentle natural wind drift on bobber
+          fishing.bobberX += Math.sin(simTime * 0.55) * 0.045 * dt;
+          fishing.bobberZ += Math.cos(simTime * 0.45) * 0.045 * dt;
           fishing.biteTimer -= dt;
           if (fishing.biteTimer <= 0) {
+            const speciesId = rollFishSpecies({
+              zone: fishing.zone,
+              waterDepth: fishing.waterDepth,
+              period: getTimePeriod(timeOfDay),
+              weather,
+              rodId: fishingJournal.equippedRodId,
+              baitId: fishingJournal.selectedBaitId,
+              randVal: Math.random(),
+            });
+            const specimen = generateFishSpecimen(speciesId, fishing.zone, Math.random(), Math.random());
+            fishing.hookedSpeciesId = speciesId;
+            fishing.hookedSpecimen = specimen;
+            fishing.hookedFish = specimen.cookableItemId;
             fishing.phase = 'biting';
-            fishing.timer = 3.8; // Generous window to hook the fish!
-            audio.playWaterSplash(true);
+            fishing.timer = 4.2; // Generous relaxing window to hook the fish!
+            audio.playFishBite({ x: fishing.bobberX, y: fishing.bobberY, z: fishing.bobberZ });
+            fishingVis.triggerSplash(fishing.bobberX, fishing.bobberY, fishing.bobberZ, 1.2);
             dualSense.triggerHaptic('bite');
-            showToast('A fish is biting! Click & hold Left Mouse (or R2) to reel it in!');
+            showToast('Fish on the line! Click & hold Left Mouse to reel it in!', 3.6);
+            pushHud();
           }
         } else if (fishing.phase === 'biting') {
           fishing.timer -= dt;
           if (fishing.timer <= 0) {
             fishing.phase = 'waiting';
-            fishing.biteTimer = 3.2 + Math.random() * 3.5;
-            showToast('The fish nibbled and swam off — stay ready!');
+            fishing.hookedFish = null;
+            fishing.hookedSpeciesId = null;
+            fishing.hookedSpecimen = null;
+            fishing.biteTimer = computeBiteWaitSeconds({
+              zone: fishing.zone,
+              baitId: fishingJournal.selectedBaitId,
+              period: getTimePeriod(timeOfDay),
+              weather,
+              randVal: Math.random(),
+            });
+            showToast('The fish nibbled and swam off — stay patient!', 2.4);
           }
-        } else if (fishing.phase === 'reeling') {
-          if (mouseDownLeft || pad.r2Held) {
-            fishing.reelProgress = Math.min(1, fishing.reelProgress + dt * 0.42);
-            // Pull bobber gently toward shore
-            fishing.bobberX = THREE.MathUtils.lerp(fishing.bobberX, playerPos.x, dt * 0.45);
-            fishing.bobberZ = THREE.MathUtils.lerp(fishing.bobberZ, playerPos.z, dt * 0.45);
-            if (simTime - lastReelSoundTime > 0.14) {
-              lastReelSoundTime = simTime;
-              audio.playReelClick();
-            }
-          } else {
-            fishing.reelProgress = Math.max(0.05, fishing.reelProgress - dt * 0.12);
+        } else if (fishing.phase === 'reeling' && fishingFight && fishing.hookedSpeciesId && fishing.hookedSpecimen) {
+          const step = stepFishingFight(fishingFight, {
+            dt,
+            reelingInput: reelHeldNow,
+            rodId: fishingJournal.equippedRodId,
+            speciesId: fishing.hookedSpeciesId,
+            specimenWeightKg: fishing.hookedSpecimen.weightKg,
+            randVal: Math.random(),
+          });
+          fishingFight = step.next;
+          fishing.reelProgress = step.next.reelProgress;
+          fishing.lineTension = step.next.lineTension;
+          fishing.fishStamina = step.next.fishStamina;
+          fishing.fishBehavior = step.next.fishBehavior;
+          fishing.fishDartDir = step.next.dartDir;
+
+          // Pull bobber realistically toward player while fish darts laterally across the waves
+          const toPlayerX = playerPos.x - fishing.bobberX;
+          const toPlayerZ = playerPos.z - fishing.bobberZ;
+          const distNow = Math.hypot(toPlayerX, toPlayerZ) || 1;
+          const perpX = -toPlayerZ / distNow;
+          const perpZ = toPlayerX / distNow;
+          const pullRate = reelHeldNow ? 0.55 : -0.14;
+          const lateralAmp =
+            step.next.fishBehavior === 'darting' ? 2.4 : step.next.fishBehavior === 'pulling' ? 1.1 : 0.25;
+          if (distNow > 2.2 || pullRate < 0) {
+            fishing.bobberX += (toPlayerX / distNow) * pullRate * dt * 2.8 + perpX * step.next.dartDir * lateralAmp * dt;
+            fishing.bobberZ += (toPlayerZ / distNow) * pullRate * dt * 2.8 + perpZ * step.next.dartDir * lateralAmp * dt;
           }
 
-          if (fishing.reelProgress >= 1 && fishing.hookedFish) {
-            const caught = fishing.hookedFish;
-            inventory = addItem(inventory, caught, 1);
-            fishCaughtCount += 1;
-            fishing.phase = 'idle';
-            fishing.hookedFish = null;
-            fishing.reelProgress = 0;
+          if (reelHeldNow && simTime - lastReelSoundTime > 0.13) {
+            lastReelSoundTime = simTime;
+            audio.playReelClick();
+          }
+          if (step.next.lineTension > 0.72 && simTime - lastTensionSoundTime > 0.26) {
+            lastTensionSoundTime = simTime;
+            audio.playLineTensionCreak(step.next.lineTension);
+          }
+          if (step.next.fishBehavior === 'darting' && simTime - lastStruggleSplashTime > 0.65) {
+            lastStruggleSplashTime = simTime;
+            audio.playFishStruggleSplash({ x: fishing.bobberX, y: fishing.bobberY, z: fishing.bobberZ });
+          }
+
+          if (step.outcome === 'caught') {
+            // Showcase sculpted 3D caught fish and let player Keep or Release!
+            const prevRec = fishingJournal.records[fishing.hookedSpecimen.speciesId];
+            fishing.hookedSpecimen = {
+              ...fishing.hookedSpecimen,
+              isNewSpecies: !prevRec.discovered,
+              isNewRecordLength: fishing.hookedSpecimen.lengthCm > prevRec.bestLengthCm,
+              isNewRecordWeight: fishing.hookedSpecimen.weightKg > prevRec.bestWeightKg,
+            };
+            fishing.phase = 'caught';
+            fishing.lineTension = 0;
+            mouseDownLeft = false;
+            touchPrimaryHeld = false;
+            releaseLock();
             audio.playCatchChime();
             dualSense.triggerHaptic('catch');
-            syncHandsEquipped();
-            saveProgress(true);
-            showToast(`Caught a ${ITEM_CATALOG[caught].name}! Added to your pouch.`);
+            pushHud();
+          } else if (step.outcome === 'line_snapped') {
+            audio.playLineSnap();
+            resetFishingToIdle();
+            showToast('Line snapped! Release reeling briefly whenever tension turns red.', 3.4);
+            pushHud();
+          } else if (step.outcome === 'escaped_slack') {
+            resetFishingToIdle();
+            showToast('The fish slipped free on a slack line — keep gentle tension!', 3.2);
+            pushHud();
           }
         }
 
@@ -2948,20 +3307,42 @@ export function createIslandEngine(
           isRunning,
           isGrounded,
           fishingPhase: fishing.phase,
+          fishingCastPower: fishing.castPower,
+          fishingLineTension: fishing.lineTension,
+          fishingFishDartDir: fishing.fishDartDir,
+          isReelingInput: mouseDownLeft || pad.r2Held,
           roastingOverFire,
           roastProgress: handRoastProgress,
           lookDeltaX,
           lookDeltaY,
-          isRidingScooter: isInAnyVehicle(),
+          isRidingScooter: isInAnyVehicle() && !boatFishingMode,
           scooterSteer: activeVehicleSteer,
-          scooterGripTargets: activeVehicleTargets,
+          scooterGripTargets: boatFishingMode ? null : activeVehicleTargets,
         });
         lookDeltaX = 0;
         lookDeltaY = 0;
 
-        // Update 3D Fishing Line & Bobber
-        hands.getRodTipWorldPos(_rodTip);
-        fishingVis.update({ fishing, rodTipPos: _rodTip, time: simTime, dt });
+        // Update 3D Fishing Line, Bobber, Ripples, Underwater Shadow & Caught 3D Fish Showcase
+        if (hands.root.visible) {
+          hands.getRodTipWorldPos(_rodTip);
+        } else {
+          // Anchor line gracefully to player's outstretched rod tip during Bird's-Eye View!
+          _rodTip.set(
+            playerPos.x - Math.sin(playerYaw) * 1.45,
+            playerPos.y + EYE_HEIGHT + 0.35,
+            playerPos.z - Math.cos(playerYaw) * 1.45,
+          );
+        }
+        fishingVis.update({
+          fishing,
+          rodEquipped: isFishingRodActive(),
+          rodTipPos: _rodTip,
+          camera,
+          birdEyeActive: birdEye.isActive(),
+          time: simTime,
+          dt,
+        });
+        underwaterFish.update(dt, simTime, playerPos);
 
         // Update Context [E] Interaction Prompt
         computeContextInteraction();
@@ -3365,6 +3746,145 @@ export function createIslandEngine(
     pushHud();
   };
 
+  const openFishingJournal = () => {
+    if (phase !== 'playing') return;
+    if (birdEye.isActive()) birdEye.exit();
+    if (inventoryOpen && inventoryTab === 'fishing') {
+      inventoryOpen = false;
+    } else {
+      inventoryTab = 'fishing';
+      inventoryOpen = true;
+      radioOpen = false;
+      releaseLock();
+    }
+    clearInputs();
+    pushHud();
+  };
+
+  const setInventoryTab = (tab: 'pouch' | 'fishing') => {
+    inventoryTab = tab;
+    pushHud();
+  };
+
+  const equipFishingRod = (rodId: FishingRodId) => {
+    if (!fishingJournal.unlockedRodIds.includes(rodId)) {
+      showToast(`Unlock ${FISHING_RODS[rodId].name}: ${FISHING_RODS[rodId].unlockRequirementText}.`, 3.2);
+      return;
+    }
+    fishingJournal = { ...fishingJournal, equippedRodId: rodId };
+    hands.setFishingRodTier(rodId);
+    // Automatically select hotbar fishing rod slot (slot 3 = Key 4) if on foot
+    if (!isInAnyVehicle()) {
+      const hotbar = getHotbarSlots(inventory);
+      const rodIdx = hotbar.findIndex((s) => s?.id === 'fishing_rod');
+      if (rodIdx !== -1) equippedSlot = rodIdx;
+    }
+    syncHandsEquipped();
+    audio.playPickup();
+    saveProgress(true);
+    showToast(`Equipped ${FISHING_RODS[rodId].name}!`, 2.4);
+    pushHud();
+  };
+
+  const selectFishingBait = (baitId: FishingBaitId) => {
+    const spec = FISHING_BAITS[baitId];
+    if (spec.consumable && (fishingJournal.baitCounts[baitId] ?? 0) <= 0) {
+      showToast(`Out of ${spec.name} — restock fresh bait in Tackle Box.`, 2.6);
+      return;
+    }
+    fishingJournal = { ...fishingJournal, selectedBaitId: baitId };
+    audio.playPickup();
+    saveProgress(true);
+    showToast(`Baited hook with ${spec.name}.`, 2.0);
+    pushHud();
+  };
+
+  const cycleFishingBait = () => {
+    const curIdx = FISHING_BAIT_ORDER.indexOf(fishingJournal.selectedBaitId);
+    for (let step = 1; step <= FISHING_BAIT_ORDER.length; step++) {
+      const candidate = FISHING_BAIT_ORDER[(curIdx + step) % FISHING_BAIT_ORDER.length];
+      const spec = FISHING_BAITS[candidate];
+      if (!spec.consumable || (fishingJournal.baitCounts[candidate] ?? 0) > 0) {
+        selectFishingBait(candidate);
+        return;
+      }
+    }
+  };
+
+  const restockBait = () => {
+    fishingJournal = {
+      ...fishingJournal,
+      baitCounts: {
+        ...fishingJournal.baitCounts,
+        earthworms: Math.max(fishingJournal.baitCounts.earthworms, 14),
+        small_shrimp: Math.max(fishingJournal.baitCounts.small_shrimp, 10),
+        small_baitfish: Math.max(fishingJournal.baitCounts.small_baitfish, 8),
+      },
+    };
+    audio.playPickup();
+    saveProgress(true);
+    showToast('Restocked your tackle box with fresh Earthworms, Shrimp & Baitfish!', 2.8);
+    pushHud();
+  };
+
+  const resolvePendingCatch = (action: 'keep' | 'release') => {
+    if (fishing.phase !== 'caught' || !fishing.hookedSpecimen) return;
+    const specimen = fishing.hookedSpecimen;
+    const result = recordFishCatch(fishingJournal, specimen, action);
+    fishingJournal = result.journal;
+    fishCaughtCount = Math.max(fishCaughtCount + 1, fishingJournal.totalCaught);
+
+    if (action === 'keep') {
+      inventory = addItem(inventory, specimen.cookableItemId, 1);
+      audio.playPickup();
+    } else {
+      camera.getWorldDirection(_camDir);
+      const waterSpot = new THREE.Vector3(
+        fishing.bobberX || playerPos.x + _camDir.x * 5,
+        fishing.bobberY,
+        fishing.bobberZ || playerPos.z + _camDir.z * 5,
+      );
+      fishingVis.triggerReleaseSwimAway(specimen.speciesId, waterSpot, _camDir);
+      audio.playFishReleaseSplash({ x: waterSpot.x, y: waterSpot.y, z: waterSpot.z });
+    }
+
+    resetFishingToIdle();
+    syncHandsEquipped();
+    saveProgress(true);
+
+    if (result.newlyUnlockedRods.length > 0) {
+      const unlockedName = FISHING_RODS[result.newlyUnlockedRods[0]].name;
+      showToast(`Unlocked ${unlockedName}! Open Fishing Journal [J] to equip.`, 4.5);
+    } else if (result.newAchievements.length > 0) {
+      showToast(`Achievement Unlocked: ${result.newAchievements[0].title}!`, 4.0);
+    } else if (action === 'keep') {
+      showToast(`Kept ${specimen.name} (${specimen.lengthCm} cm · ${specimen.weightKg} kg) — ready to cook!`, 3.2);
+    } else {
+      showToast(`Released ${specimen.name} safely back into the water.`, 2.8);
+    }
+    pushHud();
+  };
+
+  const toggleBoatFishing = () => {
+    if (!isDrivingBoat) return;
+    if (!boatFishingMode && !isBoatStationary()) {
+      showToast('Slow the boat down to a stop before casting your rod.', 2.6);
+      return;
+    }
+    boatFishingMode = !boatFishingMode;
+    if (!boatFishingMode && fishing.phase !== 'idle') {
+      resetFishingToIdle();
+    }
+    syncHandsEquipped();
+    showToast(
+      boatFishingMode
+        ? 'Boat Fishing Mode — Hold Left Click to cast into deep water! Press W to sail again.'
+        : 'Returned to boat helm.',
+      3.0,
+    );
+    pushHud();
+  };
+
   const toggleRadio = () => {
     if (phase !== 'playing') return;
     if (birdEye.isActive()) birdEye.exit();
@@ -3754,6 +4274,154 @@ export function createIslandEngine(
       timeOfDay = 15.6;
       weather = 'sunny';
       pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'fishing_dock') {
+      startGame(false);
+      toastText = null;
+      const dock = ISLANDS_META.home.dock;
+      const px = dock.tipX - 0.2;
+      const pz = dock.tipZ - 0.8;
+      const dy = newWorld.getDockFloorY(px, pz) ?? groundHeightAt(px, pz);
+      playerPos.set(px, dy, pz);
+      playerYaw = Math.PI - 0.12; // Facing out over sparkling ocean water
+      playerPitch = -0.18;
+      equippedSlot = 3; // Fishing rod
+      fishingJournal = {
+        ...fishingJournal,
+        unlockedRodIds: ['basic_wooden', 'standard_spinning', 'advanced_carbon'],
+        equippedRodId: 'standard_spinning',
+      };
+      timeOfDay = 10.6;
+      weather = 'sunny';
+      syncHandsEquipped();
+      const preview = evaluateCastTarget(0.6);
+      fishing.castTargetValid = preview.valid;
+      fishing.castTargetX = preview.landingX;
+      fishing.castTargetY = preview.landingY;
+      fishing.castTargetZ = preview.landingZ;
+      fishing.zone = 'dock';
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'fishing_bite') {
+      startGame(false);
+      toastText = null;
+      const dock = ISLANDS_META.home.dock;
+      const px = dock.tipX - 0.2;
+      const pz = dock.tipZ - 0.8;
+      const dy = newWorld.getDockFloorY(px, pz) ?? groundHeightAt(px, pz);
+      playerPos.set(px, dy, pz);
+      playerYaw = Math.PI - 0.08;
+      playerPitch = -0.22;
+      equippedSlot = 3;
+      fishingJournal = {
+        ...fishingJournal,
+        unlockedRodIds: ['basic_wooden', 'standard_spinning', 'advanced_carbon'],
+        equippedRodId: 'advanced_carbon',
+      };
+      const spec = generateFishSpecimen('yellowfin_tuna', 'dock', 0.78, 0.6);
+      fishing.phase = 'reeling';
+      fishing.zone = 'dock';
+      fishing.bobberX = px + 1.2;
+      fishing.bobberY = WATER_LEVEL;
+      fishing.bobberZ = pz + 11.5;
+      fishing.hookedSpeciesId = 'yellowfin_tuna';
+      fishing.hookedSpecimen = spec;
+      fishing.hookedFish = spec.cookableItemId;
+      fishingFight = {
+        reelProgress: 0.62,
+        lineTension: 0.64,
+        fishStamina: 0.52,
+        fishBehavior: 'darting',
+        behaviorTimer: 2.0,
+        slackTimer: 0,
+        dartDir: 1,
+      };
+      fishing.reelProgress = 0.62;
+      fishing.lineTension = 0.64;
+      fishing.fishBehavior = 'darting';
+      timeOfDay = 16.4;
+      weather = 'sunny';
+      syncHandsEquipped();
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'fishing_catch') {
+      startGame(false);
+      toastText = null;
+      const dock = ISLANDS_META.home.dock;
+      const px = dock.tipX - 0.2;
+      const pz = dock.tipZ - 0.8;
+      const dy = newWorld.getDockFloorY(px, pz) ?? groundHeightAt(px, pz);
+      playerPos.set(px, dy, pz);
+      playerYaw = Math.PI - 0.08;
+      playerPitch = -0.05;
+      equippedSlot = 3;
+      fishingJournal = {
+        ...fishingJournal,
+        unlockedRodIds: ['basic_wooden', 'standard_spinning', 'advanced_carbon', 'premium_ocean'],
+        equippedRodId: 'premium_ocean',
+      };
+      const spec = {
+        ...generateFishSpecimen('yellowfin_tuna', 'dock', 0.91, 0.65),
+        isNewSpecies: true,
+        isNewRecordLength: true,
+        isNewRecordWeight: true,
+      };
+      fishing.phase = 'caught';
+      fishing.zone = 'dock';
+      fishing.bobberX = px + 0.5;
+      fishing.bobberY = WATER_LEVEL;
+      fishing.bobberZ = pz + 4.5;
+      fishing.hookedSpeciesId = 'yellowfin_tuna';
+      fishing.hookedSpecimen = spec;
+      fishing.hookedFish = spec.cookableItemId;
+      timeOfDay = 16.5;
+      weather = 'sunny';
+      syncHandsEquipped();
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'fishing_patio') {
+      startGame(false);
+      toastText = null;
+      houseState = { doorOpen: true, interiorLampOn: true, porchLampOn: true };
+      seatReturnPos.copy(house.patioChairStandPos);
+      seatTargetEyePos.copy(house.patioChairSeatPos);
+      seatCamPos.copy(house.patioChairSeatPos);
+      seatBaseYaw = house.patioChairYaw;
+      playerPos.set(house.patioChairSeatPos.x, HOUSE_FLOOR_Y, house.patioChairSeatPos.z);
+      playerYaw = house.patioChairYaw;
+      playerPitch = -0.08;
+      isSeated = true;
+      seatedMode = 'patio_chair';
+      equippedSlot = 3;
+      fishing.phase = 'waiting';
+      fishing.zone = 'patio_chair';
+      fishing.biteTimer = 25;
+      fishing.bobberX = house.patioChairSeatPos.x + 1.2;
+      fishing.bobberY = WATER_LEVEL;
+      fishing.bobberZ = 45.5;
+      timeOfDay = 17.55;
+      weather = 'sunny';
+      syncHandsEquipped();
+      pushHud();
+    } else if (urlParams.get('autostart') === '1' && scenePreset === 'fishing_journal') {
+      startGame(false);
+      toastText = null;
+      let j = createInitialFishingJournal();
+      const samples = [
+        generateFishSpecimen('sardine', 'beach_shore', 0.55, 0.5),
+        generateFishSpecimen('clownfish', 'rocky_coast', 0.7, 0.6),
+        generateFishSpecimen('red_snapper', 'dock', 0.88, 0.7),
+        generateFishSpecimen('barracuda', 'shipwreck', 0.74, 0.6),
+        generateFishSpecimen('yellowfin_tuna', 'boat', 0.92, 0.75),
+      ];
+      for (const s of samples) {
+        j = recordFishCatch(j, s, 'keep').journal;
+      }
+      j = recordFishCatch(j, generateFishSpecimen('butterflyfish', 'dock', 0.62, 0.5), 'release').journal;
+      fishingJournal = j;
+      fishCaughtCount = j.totalCaught;
+      inventoryTab = 'fishing';
+      inventoryOpen = true;
+      timeOfDay = 10.8;
+      weather = 'sunny';
+      syncHandsEquipped();
+      pushHud();
     }
   }
 
@@ -3770,6 +4438,14 @@ export function createIslandEngine(
     pauseGame,
     returnToTitle,
     toggleInventory,
+    openFishingJournal,
+    setInventoryTab,
+    equipFishingRod,
+    selectFishingBait,
+    cycleFishingBait,
+    restockBait,
+    resolvePendingCatch,
+    toggleBoatFishing,
     toggleRadio,
     toggleBirdEye,
     resetBirdEye,
@@ -3848,6 +4524,8 @@ export function createIslandEngine(
       mouseDownLeft = held;
       if (held && !touchPrimaryHeld) {
         handlePrimaryAction();
+      } else if (!held && touchPrimaryHeld && fishing.phase === 'charging') {
+        releaseChargedCast();
       }
       touchPrimaryHeld = held;
     },
@@ -3899,6 +4577,7 @@ export function createIslandEngine(
       dualSense.dispose();
       campfireVis.dispose();
       fishingVis.dispose();
+      underwaterFish.dispose();
       audio.dispose();
       radio.dispose();
       renderer.dispose();

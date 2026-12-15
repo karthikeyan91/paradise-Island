@@ -137,6 +137,10 @@ export interface HandUpdateParams {
   isRunning: boolean;
   isGrounded: boolean;
   fishingPhase: FishingPhase;
+  fishingCastPower?: number;
+  fishingLineTension?: number;
+  fishingFishDartDir?: number;
+  isReelingInput?: boolean;
   roastingOverFire: boolean;
   roastProgress: number;
   lookDeltaX: number;
@@ -160,6 +164,7 @@ export interface FirstPersonHandsRig {
   root: THREE.Group;
   triggerAction: (action: HandActionType) => void;
   setEquippedItem: (itemId: ItemId | null, roastingFishId?: ItemId | null, roastProgress?: number) => void;
+  setFishingRodTier: (rodId: import('../fishingCatalog').FishingRodId) => void;
   getRodTipWorldPos: (out: THREE.Vector3) => THREE.Vector3;
   getLoadState: () => { status: HandRigLoadStatus; error: string | null };
   update: (params: HandUpdateParams) => void;

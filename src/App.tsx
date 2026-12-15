@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
+import { createInitialFishingJournal } from './game/fishingCatalog';
 import { createInitialInventory, formatTimeOfDay, getHotbarSlots, getTimePeriod } from './game/gameLogic';
 import { createIslandEngine, type IslandEngineApi } from './game/IslandEngine';
 import type { HudSnapshot } from './game/types';
@@ -25,6 +26,16 @@ function createInitialHud(): HudSnapshot {
     dogDistance: 9,
     fishingPhase: 'idle',
     fishingReelProgress: 0,
+    fishingCastPower: 0,
+    fishingCastValid: false,
+    fishingLineTension: 0,
+    fishingFishBehavior: 'resting',
+    fishingZone: 'beach_shore',
+    fishingPendingCatch: null,
+    fishingJournal: createInitialFishingJournal(),
+    equippedRodId: 'basic_wooden',
+    selectedBaitId: 'earthworms',
+    boatStationaryCanFish: false,
     rodRigged: true,
     isSeated: false,
     isSeatedOnPatio: false,
@@ -38,6 +49,7 @@ function createInitialHud(): HudSnapshot {
     campfiresLitCount: 0,
     muted: false,
     inventoryOpen: false,
+    inventoryTab: 'pouch',
     radioOpen: false,
     radio: {
       isPlaying: false,

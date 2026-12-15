@@ -19,16 +19,28 @@ export function MobileTouchControls({ hud, api }: MobileTouchControlsProps) {
 
   // Always clear virtual stick & held action when leaving active first-person gameplay
   useEffect(() => {
-    if (hud.phase !== 'playing' || hud.inventoryOpen || hud.radioOpen || hud.birdEyeActive) {
+    if (
+      hud.phase !== 'playing' ||
+      hud.inventoryOpen ||
+      hud.radioOpen ||
+      hud.birdEyeActive ||
+      hud.fishingPhase === 'caught'
+    ) {
       activePointerId.current = null;
       setPuck({ x: 0, y: 0, sprinting: false, active: false });
       setPrimaryPressed(false);
       api?.setTouchMove(0, 0, false);
       api?.setPrimaryActionHeld(false);
     }
-  }, [hud.phase, hud.inventoryOpen, hud.radioOpen, hud.birdEyeActive, api]);
+  }, [hud.phase, hud.inventoryOpen, hud.radioOpen, hud.birdEyeActive, hud.fishingPhase, api]);
 
-  if (hud.phase !== 'playing' || hud.inventoryOpen || hud.radioOpen || hud.birdEyeActive) {
+  if (
+    hud.phase !== 'playing' ||
+    hud.inventoryOpen ||
+    hud.radioOpen ||
+    hud.birdEyeActive ||
+    hud.fishingPhase === 'caught'
+  ) {
     return null;
   }
 
@@ -69,6 +81,15 @@ export function MobileTouchControls({ hud, api }: MobileTouchControlsProps) {
   };
 
   const inVehicle = hud.isRidingScooter || hud.isDrivingBoat || hud.activeBikeIsland !== null;
+  const holdingRod = hud.hotbar[hud.equippedSlot]?.id === 'fishing_rod';
+  const primaryActionLabel =
+    hud.fishingPhase === 'biting'
+      ? 'HOOK'
+      : hud.fishingPhase === 'reeling'
+        ? 'REEL'
+        : holdingRod
+          ? 'CAST'
+          : 'USE';
   const vehicleExitLabel = hud.isDrivingBoat ? 'Dock & Exit' : 'Dismount';
   const interactActive = Boolean(hud.prompt) || hud.isSeated || inVehicle;
   const interactShortLabel = inVehicle
@@ -252,7 +273,7 @@ export function MobileTouchControls({ hud, api }: MobileTouchControlsProps) {
                 }`}
               >
                 <Sparkles className="w-5 h-5" />
-                <span className="text-[10px] font-bold leading-none mt-0.5">USE</span>
+                <span className="text-[10px] font-bold leading-none mt-0.5">{primaryActionLabel}</span>
               </button>
             </div>
           </>

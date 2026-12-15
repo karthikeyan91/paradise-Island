@@ -1,3 +1,12 @@
+import type {
+  CaughtFishSpecimen,
+  FishingBaitId,
+  FishingJournalState,
+  FishingRodId,
+  FishingZoneId,
+  FishSpeciesId,
+} from './fishingCatalog';
+
 export type GamePhase = 'title' | 'explore' | 'playing' | 'paused';
 
 export type WeatherType = 'sunny' | 'cloudy' | 'rain' | 'thunderstorm';
@@ -111,15 +120,40 @@ export interface DogStateData {
   hasBallInMouth: boolean;
 }
 
-export type FishingPhase = 'idle' | 'casting' | 'waiting' | 'biting' | 'reeling' | 'caught';
+export type FishingPhase =
+  | 'idle'
+  | 'charging'
+  | 'casting'
+  | 'waiting'
+  | 'biting'
+  | 'reeling'
+  | 'caught';
 
 export interface FishingStateData {
   phase: FishingPhase;
   rodRigged: boolean;
   timer: number;
   biteTimer: number;
-  reelProgress: number;
+  castPower: number; // 0..1 while charging
+  castTargetValid: boolean;
+  castTargetX: number;
+  castTargetY: number;
+  castTargetZ: number;
+  castOriginX: number;
+  castOriginY: number;
+  castOriginZ: number;
+  castFlightT: number; // 0..1 parabolic flight
+  reelProgress: number; // 0..1
+  lineTension: number; // 0..1
+  fishStamina: number; // 0..1
+  fishBehavior: 'resting' | 'pulling' | 'darting';
+  fishDartDir: number;
+  zone: FishingZoneId;
+  waterDepth: number;
+  isFreshwater: boolean;
   hookedFish: ItemId | null;
+  hookedSpeciesId: FishSpeciesId | null;
+  hookedSpecimen: CaughtFishSpecimen | null;
   bobberX: number;
   bobberY: number;
   bobberZ: number;
@@ -194,6 +228,16 @@ export interface HudSnapshot {
   dogDistance: number;
   fishingPhase: FishingPhase;
   fishingReelProgress: number;
+  fishingCastPower: number;
+  fishingCastValid: boolean;
+  fishingLineTension: number;
+  fishingFishBehavior: 'resting' | 'pulling' | 'darting';
+  fishingZone: FishingZoneId;
+  fishingPendingCatch: CaughtFishSpecimen | null;
+  fishingJournal: FishingJournalState;
+  equippedRodId: FishingRodId;
+  selectedBaitId: FishingBaitId;
+  boatStationaryCanFish: boolean;
   rodRigged: boolean;
   isSeated: boolean;
   isSeatedOnPatio: boolean;
@@ -207,6 +251,7 @@ export interface HudSnapshot {
   campfiresLitCount: number;
   muted: boolean;
   inventoryOpen: boolean;
+  inventoryTab: 'pouch' | 'fishing';
   radioOpen: boolean;
   radio: RadioStateSnapshot;
   gamepadConnected: boolean;
@@ -267,6 +312,7 @@ export interface IslandSaveData {
   inventory: InventorySlot[];
   equippedSlot: number;
   rodRigged: boolean;
+  fishingJournal?: FishingJournalState;
   campfires: CampfireData[];
   house: HouseStateData;
   dog: {
